@@ -195,6 +195,7 @@ LOG_FILE: str = get_text( 'LOG_FILE', 'Exceptions' )
 # ---------- DEFINITIONS -------------------
 
 BRO_LLM_PATH = os.getenv( 'BRO_LLM_PATH' )
+BRO_MMPROJ_PATH = os.get( 'BRO_MMPROJ_PATH' )
 BLUE_DIVIDER = "<div style='height:2px;align:left;background:#0078FC;margin:20px 0 20px 0;'></div>"
 APP_TITLE = 'Bro'
 APP_SUBTITLE = 'Local AI based on Gemma 3'
