@@ -46,6 +46,7 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import json
 from contextlib import closing, contextmanager
 from io import BytesIO
 import os
@@ -845,10 +846,23 @@ PROMPT_TASK_OPTIONS: List[ str ] = [
 	'Extraction', 'Classification', 'Translation', 'Comparison', 'Structured Output'
 ]
 
-RESPONSE_FORMAT_OPTIONS: List[ str ] = [
-	'Plain Text', 'Markdown', 'Bullet List', 'Numbered List', 'Markdown Table',
-	'JSON', 'XML', 'YAML', 'CSV', 'Code'
-]
+RESPONSE_FORMAT_HELP = ( 'JSON uses a grammar and requires a complete object. Other formats are '
+	'requested through instructions and may need review.' )
+
+FORMAT_INSTRUCTIONS: Dict[ str, str ] = {
+	'Plain Text': 'Return plain text without Markdown markup.',
+	'Markdown': 'Use Markdown formatting where appropriate.',
+	'Bullet List': 'Return the primary result as a concise bullet list.',
+	'Numbered List': 'Return the primary result as a numbered list.',
+	'Markdown Table': 'Return the primary result as a Markdown table.',
+	'JSON': 'Return one valid JSON object with no surrounding commentary or code fences.',
+	'XML': 'Return one well-formed XML document without commentary or code fences.',
+	'YAML': 'Return valid YAML without commentary or code fences.',
+	'CSV': 'Return only CSV with a header row and no code fences.',
+	'Code': 'Return the requested code without explanatory prose.'
+}
+
+RESPONSE_FORMAT_OPTIONS: List[ str ] = list( FORMAT_INSTRUCTIONS )
 
 CODING_LANGUAGE_OPTIONS: List[ str ] = [
 	'Python', 'C', 'C++', 'C#', 'Java', 'JavaScript', 'TypeScript', 'SQL', 'VBA',
@@ -1412,10 +1426,10 @@ def build_task_instruction_block( ) -> str:
 		f'- Task Detail: {task_detail}', f'- Task Focus: {task_focus}',
 		f'- Response Format: {response_format}', f'- Response Language: {response_language}',
 		f'- Response Length: {response_length}' ]
-	if response_include_headings:
+	if response_include_headings and response_format in ( 'Plain Text', 'Markdown' ):
 		lines.append( '- Use descriptive headings when they improve readability.' )
 	if bool( st.session_state.get( 'is_grounded', False ) ):
-		lines.append( '- Ground claims in supplied context and state when the context is insufficient.' )
+		lines.append( '- Use only the supplied document and semantic excerpts as evidence. State when they are insufficient.' )
 
 	if task_preset in ( 'Analysis', 'Reasoning' ):
 		lines.append( f'- Analysis Depth: {reasoning_depth}' )
@@ -1436,7 +1450,7 @@ def build_task_instruction_block( ) -> str:
 			lines.append( '- Minimize comments unless required for clarity.' )
 		if coding_editor_format:
 			lines.append( '- Format generated code as editor-ready source rather than pseudo-code.' )
-		if coding_fenced_output:
+		if coding_fenced_output and response_format in ( 'Markdown', 'Code' ):
 			lines.append( '- Return generated code inside fenced Markdown code blocks.' )
 		else:
 			lines.append( '- Return generated code without fenced Markdown blocks.' )
@@ -1475,21 +1489,7 @@ def build_task_instruction_block( ) -> str:
 	else:
 		lines.append( '- Respond as a general-purpose assistant.' )
 
-	if response_format == 'JSON':
-		lines.append( '- Return one valid JSON object and no surrounding commentary.' )
-	elif response_format == 'XML':
-		lines.append( '- Return well-formed XML.' )
-	elif response_format == 'YAML':
-		lines.append( '- Return valid YAML.' )
-	elif response_format == 'CSV':
-		lines.append( '- Return valid CSV with a header row.' )
-	elif response_format == 'Markdown Table':
-		lines.append( '- Return the primary result as a Markdown table.' )
-	elif response_format == 'Bullet List':
-		lines.append( '- Return the primary result as a concise bullet list.' )
-	elif response_format == 'Numbered List':
-		lines.append( '- Return the primary result as a numbered list.' )
-
+	lines.append( FORMAT_INSTRUCTIONS[ response_format ] )
 	return '\n'.join( lines ).strip( )
 
 
@@ -1683,7 +1683,7 @@ def build_chat_messages( user_input: str, preview: bool = False, runtime: Option
 						continue
 					scored.append( (str( chunk or '' ), cosine_similarity( query_vector, stored_vector )) )
 				for chunk, _score in sorted( scored, key=lambda item: item[ 1 ], reverse=True )[ :semantic_top_k_value ]:
-					if chunk:
+					if chunk.strip( ):
 						context_blocks.append( f'Semantic Context:\n{chunk}' )
 		except Exception as e:
 			exception = Error( e )
@@ -1694,9 +1694,12 @@ def build_chat_messages( user_input: str, preview: bool = False, runtime: Option
 
 	if use_document_context and isinstance( basic_docs, list ):
 		for document_text in basic_docs:
-			if document_text:
+			if document_text and document_text.strip( ):
 				context_blocks.append( f'Document Context:\n{document_text}' )
 
+	if runtime is not None and st.session_state.get( 'is_grounded', False ) and not context_blocks:
+		raise ValueError( 'Grounding requires evidence. Supply document context or enable semantic context '
+			'with an indexed source, then retry.' )
 	if runtime is None:
 		system_parts.extend( context_blocks )
 	chat_messages: List[ Dict[ str, str ] ] = [ ]
@@ -1764,6 +1767,61 @@ def build_prompt( user_input: str ) -> str:
 	return '\n\n'.join( parts ).strip( )
 
 
+def complete_response( runtime: Llama, generation_args: Dict[ str, Any ], response_format: str, output: Any = None ) -> str:
+	"""Generates a response using the selected output format.
+
+	Purpose:
+		Streams ordinary responses and checks the complete grammar-constrained JSON object
+		before displaying it or returning it to the workflow for persistence.
+
+	Args:
+		runtime (Llama): Loaded text or vision runtime.
+		generation_args (Dict[str, Any]): Prepared messages, sampling settings and stream flag.
+		response_format (str): Selected format for this request.
+		output (Any): Optional Streamlit placeholder. Defaults to None.
+
+	Returns:
+		str: Completed response with surrounding whitespace removed.
+
+	Raises:
+		ValueError: The JSON response is incomplete or is not an object.
+	"""
+	try:
+		throw_if( 'runtime', runtime )
+		throw_if( 'generation_args', generation_args )
+		throw_if( 'response_format', response_format )
+		json_output = response_format == 'JSON'
+		if json_output:
+			generation_args[ 'response_format' ] = { 'type': 'json_object' }
+		response = runtime.create_chat_completion( **generation_args )
+		stream = generation_args[ 'stream' ]
+		buffer = ''
+		if stream:
+			if output is None:
+				output = st.empty( )
+			for chunk in response:
+				if not isinstance( chunk, dict ) or not chunk.get( 'choices' ):
+					continue
+				piece = chunk[ 'choices' ][ 0 ].get( 'delta', { } ).get( 'content' )
+				if piece:
+					buffer += piece
+					if not json_output:
+						output.markdown( buffer + '▌' )
+		elif isinstance( response, dict ) and response.get( 'choices' ):
+			buffer = response[ 'choices' ][ 0 ].get( 'message', { } ).get( 'content' ) or ''
+		buffer = buffer.strip( )
+		if json_output:
+			if not isinstance( json.loads( buffer ), dict ):
+				raise ValueError( 'The model must return a single JSON object.' )
+			if stream:
+				output.code( buffer, language='json' )
+		elif stream:
+			output.markdown( buffer )
+		return buffer
+	except json.JSONDecodeError as error:
+		raise ValueError( 'The model returned incomplete or invalid JSON. Check Max Tokens and retry.' ) from error
+
+
 def run_direct_llm_turn( system_instruction: str, user_input: str, temperature: float,
 		top_p: float, repeat_penalty: float, max_tokens: int, stream: bool,
 		output: Any = None, response_format: str = 'Markdown' ) -> str:
@@ -1814,29 +1872,7 @@ def run_direct_llm_turn( system_instruction: str, user_input: str, temperature: 
 		if presence_penalty_value > 0:
 			generation_args[ 'presence_penalty' ] = presence_penalty_value
 		generation_args[ 'messages' ] = fit_chat_context( runtime_llm, messages, generation_args[ 'max_tokens' ] )
-		if response_format == 'JSON':
-			generation_args[ 'response_format' ] = { 'type': 'json_object' }
-		if not stream:
-			response = runtime_llm.create_chat_completion( **generation_args )
-			choices = response.get( 'choices', [ ] ) if isinstance( response, dict ) else [ ]
-			if not choices:
-				return ''
-			return str( choices[ 0 ].get( 'message', { } ).get( 'content', '' ) or '' ).strip( )
-		buffer = ''
-		if output is None:
-			output = st.empty( )
-		for chunk in runtime_llm.create_chat_completion( **generation_args ):
-			if not isinstance( chunk, dict ):
-				continue
-			choices = chunk.get( 'choices', [ ] )
-			if not choices:
-				continue
-			piece = str( choices[ 0 ].get( 'delta', { } ).get( 'content', '' ) or '' )
-			if piece:
-				buffer += piece
-				output.markdown( buffer + '▌' )
-		output.markdown( buffer )
-		return buffer.strip( )
+		return complete_response( runtime_llm, generation_args, response_format, output )
 	except Exception as e:
 		exception = Error( e )
 		exception.module = 'app'
@@ -1879,7 +1915,9 @@ def run_llm_turn( user_input: str, temperature: float, top_p: float, repeat_pena
 		runtime_llm = get_runtime_llm( )
 		max_token_value = int( max_tokens ) if int( max_tokens ) > 0 else 1024
 		chat_messages = build_chat_messages( str( user_input ).strip( ), runtime=runtime_llm, max_tokens=max_token_value )
-		temperature_value = float( temperature )
+		deterministic = (st.session_state.get( 'task_preset' ) in ( 'Analysis', 'Reasoning' )
+			and st.session_state.get( 'deterministic_reasoning', False ))
+		temperature_value = 0.0 if deterministic else temperature
 		top_p_value = float( top_p )
 		repeat_penalty_value = float( repeat_penalty )
 		top_k_value = st.session_state.get( 'top_k', 64 )
@@ -1903,33 +1941,7 @@ def run_llm_turn( user_input: str, temperature: float, top_p: float, repeat_pena
 			generation_args[ 'frequency_penalty' ] = frequency_penalty_value
 		if presence_penalty_value > 0:
 			generation_args[ 'presence_penalty' ] = presence_penalty_value
-		if response_format_value == 'JSON':
-			generation_args[ 'response_format' ] = { 'type': 'json_object' }
-
-		if not stream:
-			response = runtime_llm.create_chat_completion( **generation_args )
-			choices = response.get( 'choices', [ ] ) if isinstance( response, dict ) else [ ]
-			if not choices:
-				return ''
-			message = choices[ 0 ].get( 'message', { } )
-			return str( message.get( 'content', '' ) or '' ).strip( )
-
-		buffer = ''
-		if output is None:
-			output = st.empty( )
-		for chunk in runtime_llm.create_chat_completion( **generation_args ):
-			if not isinstance( chunk, dict ):
-				continue
-			choices = chunk.get( 'choices', [ ] )
-			if not choices:
-				continue
-			delta = choices[ 0 ].get( 'delta', { } )
-			text = str( delta.get( 'content', '' ) or '' )
-			if text:
-				buffer += text
-				output.markdown( buffer + '▌' )
-		output.markdown( buffer )
-		return buffer.strip( )
+		return complete_response( runtime_llm, generation_args, response_format_value, output )
 	except Exception as e:
 		exception = Error( e )
 		exception.module = 'app'
@@ -2101,7 +2113,7 @@ def build_vision_instruction( user_input: str ) -> str:
 	}
 	lines: List[ str ] = [ task_map.get( task, task_map[ 'Extract Visible Text' ] ),
 		f'Detail Level: {detail}.', f'Response Format: {response_format}.',
-		f'Response Language: {response_language}.' ]
+		f'Response Language: {response_language}.', FORMAT_INSTRUCTIONS[ response_format ] ]
 	if preserve_layout:
 		lines.append( 'Preserve meaningful visual ordering, sections, rows, columns, and line breaks.' )
 	if include_visible_text and task != 'Extract Visible Text':
@@ -2184,30 +2196,7 @@ def run_vision_turn( image_payloads: List[ Dict[ str, Any ] ], user_input: str =
 		generation_args[ 'messages' ] = fit_chat_context( runtime_llm, messages, generation_args[ 'max_tokens' ] )
 		vision_format = str( response_format_override or
 			st.session_state.get( 'vision_response_format', 'Plain Text' ) )
-		if vision_format == 'JSON':
-			generation_args[ 'response_format' ] = { 'type': 'json_object' }
-		if not stream:
-			response = runtime_llm.create_chat_completion( **generation_args )
-			choices = response.get( 'choices', [ ] ) if isinstance( response, dict ) else [ ]
-			if not choices:
-				return ''
-			return str( choices[ 0 ].get( 'message', { } ).get( 'content', '' ) or '' ).strip( )
-		buffer = ''
-		if output is None:
-			output = st.empty( )
-		for chunk in runtime_llm.create_chat_completion( **generation_args ):
-			if not isinstance( chunk, dict ):
-				continue
-			choices = chunk.get( 'choices', [ ] )
-			if not choices:
-				continue
-			delta = choices[ 0 ].get( 'delta', { } )
-			piece = str( delta.get( 'content', '' ) or '' )
-			if piece:
-				buffer += piece
-				output.markdown( buffer + '▌' )
-		output.markdown( buffer )
-		return buffer.strip( )
+		return complete_response( runtime_llm, generation_args, vision_format, output )
 	except Exception as e:
 		exception = Error( e )
 		exception.module = 'app'
@@ -3977,8 +3966,9 @@ def build_instruction_block( ) -> str:
 	lines.append( f"- Action Detail: {st.session_state.get( 'docqna_action_detail', 'Standard' )}" )
 	lines.append( f"- Response Language: {st.session_state.get( 'response_language', 'English' )}" )
 	lines.append( f"- Response Length: {st.session_state.get( 'response_length', 'Standard' )}" )
-	lines.append( '- Include headings.' if st.session_state.get( 'response_include_headings', True )
-		else '- Omit headings.' )
+	if response_format in ( 'Plain Text', 'Markdown' ):
+		lines.append( '- Include headings.' if st.session_state.get( 'response_include_headings', True )
+			else '- Omit headings.' )
 	lines.append( f'- Response Format: {response_format}' )
 	lines.append( f'- Action Guidance: {create_docqna_instruction( doc_action )}' )
 	if require_grounding:
@@ -3993,8 +3983,7 @@ def build_instruction_block( ) -> str:
 	else:
 		lines.append( '- When evidence is insufficient, state clearly that there is not enough information.' )
 	
-	if response_format == 'JSON':
-		lines.append( '- Return valid JSON only.' )
+	lines.append( FORMAT_INSTRUCTIONS[ response_format ] )
 	
 	return '\n'.join( lines ).strip( )
 
@@ -4569,7 +4558,8 @@ def build_docqna_input( user_query: str, k: int = None ) -> str:
 	st.session_state[ 'docqna_last_retrieval' ] = hits
 	context_blocks: List[ str ] = [ ]
 	for doc_name, chunk, score in hits:
-		context_blocks.append( f'[Document: {doc_name}]\n{chunk}'.strip( ) )
+		if chunk and chunk.strip( ):
+			context_blocks.append( f'[Document: {doc_name}]\n{chunk}'.strip( ) )
 	
 	semantic_blocks: List[ str ] = [ ]
 	semantic_context_buffer = st.session_state.get( 'semantic_context_buffer', [ ] )
@@ -4936,7 +4926,7 @@ with st.sidebar:
 # Preserve shared settings when a mode stops rendering their widgets.
 for shared_key in ( 'temperature', 'top_percent', 'min_p', 'top_k', 'repeat_penalty', 'repeat_window',
 	'presense_penalty', 'frequency_penalty', 'random_seed', 'max_tokens', 'context_window',
-	'use_semantic', 'use_document_context', 'docqna_include_semantic_context',
+	'is_grounded', 'use_semantic', 'use_document_context', 'docqna_include_semantic_context',
 	'semantic_top_k', 'semantic_min_similarity', 'semantic_query_text', 'response_language',
 	'response_format', 'task_preset', 'system_instructions', 'use_chat_history' ):
 	if shared_key in st.session_state:
@@ -4996,19 +4986,24 @@ if mode == 'Text Generation':
 			with st.expander( label='Reasoning Controls', icon='🧩', expanded=False ):
 				reason_c1, reason_c2, reason_c3, reason_c4 = st.columns(
 					[ 0.25, 0.25, 0.25, 0.25 ], border=True, gap='medium' )
+				reasoning_active = st.session_state.task_preset in ( 'Analysis', 'Reasoning' )
 				with reason_c1:
 					st.selectbox( label='Reasoning Depth', options=[ 'Low', 'Medium', 'High' ],
-						key='reasoning_depth' )
+						key='reasoning_depth', disabled=not reasoning_active,
+						help='Requests a level of detail for Analysis and Reasoning. This does not set a model compute budget.' )
 				with reason_c2:
 					st.toggle( label='Answer Only', value=bool( st.session_state.get( 'answer_only', False ) ),
-						key='answer_only' )
+						key='answer_only', disabled=not reasoning_active,
+						help='Requests a direct conclusion for Analysis and Reasoning.' )
 				with reason_c3:
 					st.toggle( label='Use Self-Check', value=bool( st.session_state.get( 'use_self_check', False ) ),
-						key='use_self_check' )
+						key='use_self_check', disabled=not reasoning_active,
+						help='Asks the model to review its answer in the same response. No independent verification runs.' )
 				with reason_c4:
 					st.toggle( label='Prefer Deterministic Reasoning',
 						value=bool( st.session_state.get( 'deterministic_reasoning', False ) ),
-						key='deterministic_reasoning' )
+						key='deterministic_reasoning', disabled=not reasoning_active,
+						help='Uses greedy decoding for Analysis and Reasoning. Your saved temperature remains unchanged.' )
 				if st.button( label='Reset', key='reasoning_controls_reset', width='stretch', icon='🔄' ):
 					for key in [ 'reasoning_depth', 'answer_only', 'use_self_check', 'deterministic_reasoning' ]:
 						if key in st.session_state:
@@ -5033,7 +5028,8 @@ if mode == 'Text Generation':
 				with code_c5:
 					st.toggle( label='Emit Fenced Code',
 						value=bool( st.session_state.get( 'coding_fenced_output', True ) ),
-						key='coding_fenced_output' )
+						key='coding_fenced_output', disabled=st.session_state.response_format not in ( 'Markdown', 'Code' ),
+						help='Code fences apply to Markdown and Code responses.' )
 				if st.button( label='Reset', key='coding_controls_reset', width='stretch', icon='🔄' ):
 					for key in [ 'coding_language', 'coding_task', 'coding_include_comments',
 							'coding_editor_format', 'coding_fenced_output' ]:
@@ -5110,7 +5106,8 @@ if mode == 'Text Generation':
 				resp_c1, resp_c2, resp_c3, resp_c4 = st.columns(
 					[ 0.25, 0.25, 0.25, 0.25 ], border=True, gap='medium' )
 				with resp_c1:
-					st.selectbox( label='Response Format', options=get_response_formats( ), key='response_format' )
+					st.selectbox( label='Response Format', options=get_response_formats( ),
+						key='response_format', help=RESPONSE_FORMAT_HELP )
 				with resp_c2:
 					st.selectbox( label='Response Language', options=get_spoken_languages( False ),
 						key='response_language' )
@@ -5120,7 +5117,8 @@ if mode == 'Text Generation':
 				with resp_c4:
 					st.toggle( label='Include Headings',
 						value=bool( st.session_state.get( 'response_include_headings', True ) ),
-						key='response_include_headings' )
+						key='response_include_headings', disabled=st.session_state.response_format not in ( 'Plain Text', 'Markdown' ),
+						help='Headings apply to plain text and Markdown responses.' )
 				if st.button( label='Reset', key='response_controls_reset', width='stretch', icon='🔄' ):
 					for key in [ 'response_format', 'response_language', 'response_length',
 							'response_include_headings' ]:
@@ -5187,7 +5185,8 @@ if mode == 'Text Generation':
 						value=bool( st.session_state.get( 'use_semantic', False ) ), key='use_semantic' )
 				with ctx_c5:
 					st.toggle( label='Use Grounding',
-						value=bool( st.session_state.get( 'is_grounded', False ) ), key='is_grounded' )
+						value=bool( st.session_state.get( 'is_grounded', False ) ), key='is_grounded',
+						help='Requires document or semantic excerpts for this request. No web search or independent fact check runs.' )
 				if st.button( label='Reset', key='context_controls_reset', width='stretch', icon='🔄' ):
 					for key in [ 'context_window', 'use_chat_history', 'use_document_context', 'use_semantic',
 							'is_grounded' ]:
@@ -5275,7 +5274,7 @@ elif mode == 'Image to Text':
 					st.selectbox( label='Image Detail', options=VISION_DETAIL_OPTIONS, key='vision_detail' )
 				with vis_c3:
 					st.selectbox( label='Response Format', options=get_response_formats( ),
-						key='vision_response_format' )
+						key='vision_response_format', help=RESPONSE_FORMAT_HELP )
 				with vis_c4:
 					st.selectbox( label='Response Language', options=get_spoken_languages( False ),
 						key='vision_response_language' )
@@ -5440,14 +5439,17 @@ elif mode == 'Document Q&A':
 					[ 0.34, 0.33, 0.33 ], border=True, gap='medium' )
 				with ground_c1:
 					st.toggle( label='Require Grounding',
-						value=bool( st.session_state.get( 'require_grounding', True ) ), key='require_grounding' )
+						value=bool( st.session_state.get( 'require_grounding', True ) ), key='require_grounding',
+						help='Asks the model to support each claim with retrieved evidence. Document Q&A always requires context.' )
 				with ground_c2:
 					st.toggle( label='Answer From Excerpts Only',
 						value=bool( st.session_state.get( 'answer_from_excerpts_only', True ) ),
-						key='answer_from_excerpts_only' )
+						key='answer_from_excerpts_only',
+						help='Instructs the model to limit its answer to supplied excerpts, including selected semantic context.' )
 				with ground_c3:
 					st.selectbox( label='If Evidence Is Insufficient', options=GROUNDING_FAILURE_OPTIONS,
-						key='grounding_failure_behavior' )
+						key='grounding_failure_behavior',
+						help='Tells the model how to respond when supplied excerpts do not fully answer the question.' )
 				if st.button( label='Reset', key='doc_grounding_controls_reset', width='stretch', icon='🔄' ):
 					for key in [ 'require_grounding', 'answer_from_excerpts_only',
 							'grounding_failure_behavior' ]:
@@ -5562,7 +5564,8 @@ elif mode == 'Document Q&A':
 				resp_c1, resp_c2, resp_c3, resp_c4 = st.columns(
 					[ 0.25, 0.25, 0.25, 0.25 ], border=True, gap='medium' )
 				with resp_c1:
-					st.selectbox( label='Response Format', options=get_response_formats( ), key='response_format' )
+					st.selectbox( label='Response Format', options=get_response_formats( ),
+						key='response_format', help=RESPONSE_FORMAT_HELP )
 				with resp_c2:
 					st.selectbox( label='Response Language', options=get_spoken_languages( False ),
 						key='response_language' )
@@ -5571,7 +5574,8 @@ elif mode == 'Document Q&A':
 				with resp_c4:
 					st.toggle( label='Include Headings',
 						value=bool( st.session_state.get( 'response_include_headings', True ) ),
-						key='response_include_headings' )
+						key='response_include_headings', disabled=st.session_state.response_format not in ( 'Plain Text', 'Markdown' ),
+						help='Headings apply to plain text and Markdown responses.' )
 				if st.button( label='Reset', key='doc_response_controls_reset', width='stretch', icon='🔄' ):
 					for key in [ 'response_format', 'response_language', 'response_length',
 							'response_include_headings' ]:
@@ -6973,7 +6977,9 @@ basic_docs = st.session_state.get( 'basic_docs' )
 # ------------------------------------------------------------------
 # Parameter summary (show 0 values; suppress only when None)
 # ------------------------------------------------------------------
-if temperature is not None:
+if mode_value == 'Text Generation' and reasoning_active and st.session_state.deterministic_reasoning:
+	right_parts.append( 'Temp: 0.00 (greedy)' )
+elif temperature is not None:
 	right_parts.append( f'Temp: {float( temperature ):0.2f}' )
 
 if top_p is not None:
