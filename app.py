@@ -2619,7 +2619,13 @@ def read_table( table: str, limit: int = None, offset: int = 0 ) -> pd.DataFrame
 	Returns:
 		pd.DataFrame: DataFrame produced by the operation.
 	"""
-	query = f'SELECT rowid, * FROM "{table}"'
+	columns = { column[ 1 ].casefold( ) for column in create_schema( table ) }
+	alias = 'rowid'
+	while alias in columns:
+		alias = '_' + alias
+	identifier = next( (name for name in ( 'rowid', '_rowid_', 'oid' ) if name not in columns), None )
+	projection = f'{identifier} AS "{alias}", *' if identifier else '*'
+	query = f'SELECT {projection} FROM "{table}"'
 	if limit:
 		query += f" LIMIT {limit} OFFSET {offset}"
 	with create_connection( ) as conn:
@@ -3363,6 +3369,66 @@ def get_ai_asset_tables( ) -> List[ str ]:
 	"""
 	return [ 'documents', 'document_chunks', 'document_embeddings', 'images' ]
 
+def get_ai_asset_counts( ) -> Dict[ str, int ]:
+	"""Count registered AI assets.
+
+	Purpose:
+		Refresh the four Admin metrics from the application tables.
+
+	Returns:
+		Dict[str, int]: Record counts keyed by table name.
+
+	Raises:
+		Error: If SQLite cannot read the counts.
+	"""
+	try:
+		with create_connection( ) as conn:
+			return { table: conn.execute( f'SELECT COUNT(*) FROM "{table}"' ).fetchone( )[ 0 ]
+				for table in get_ai_asset_tables( ) }
+	except Exception as e:
+		exception = Error( e )
+		exception.module = 'app'
+		exception.cause = 'get_ai_asset_counts'
+		exception.method = 'get_ai_asset_counts( ) -> Dict[ str, int ]'
+		Logger( ).write( exception )
+		raise exception
+
+def purge_orphaned_ai_assets( ) -> Dict[ str, int ]:
+	"""Remove unregistered document versions from the child tables.
+
+	Purpose:
+		Delete chunks and embedding metadata together when no document matches
+		both the name and fingerprint. Preserve records with incomplete identifiers.
+
+	Returns:
+		Dict[str, int]: Counts of deleted chunks and embeddings.
+
+	Raises:
+		Error: If either deletion fails and the transaction rolls back.
+	"""
+	try:
+		counts = { }
+		with create_connection( ) as conn:
+			for table, key in ( ( 'document_chunks', 'deleted_chunks' ),
+				( 'document_embeddings', 'deleted_embeddings' ) ):
+				counts[ key ] = conn.execute( f"""
+					DELETE FROM {table}
+					WHERE DocumentName <> '' AND Fingerprint <> ''
+					AND NOT EXISTS (
+						SELECT 1 FROM documents AS d
+						WHERE d.Name = {table}.DocumentName AND d.Fingerprint = {table}.Fingerprint
+					)
+				""" ).rowcount
+		return counts
+	except Exception as e:
+		exception = Error( e )
+		exception.module = 'app'
+		exception.cause = 'purge_orphaned_ai_assets'
+		exception.method = 'purge_orphaned_ai_assets( ) -> Dict[ str, int ]'
+		Logger( ).write( exception )
+		raise exception
+
+
 def get_timestamp_text( ) -> str:
 	"""Returns a timestamp string used for metadata rows written to local SQLite tables.
 
@@ -3804,6 +3870,11 @@ def build_instruction_block( ) -> str:
 	lines: List[ str ] = [ ]
 	lines.append( 'Document Q&A Instructions:' )
 	lines.append( f'- Action: {doc_action}' )
+	lines.append( f"- Action Detail: {st.session_state.get( 'docqna_action_detail', 'Standard' )}" )
+	lines.append( f"- Response Language: {st.session_state.get( 'response_language', 'English' )}" )
+	lines.append( f"- Response Length: {st.session_state.get( 'response_length', 'Standard' )}" )
+	lines.append( '- Include headings.' if st.session_state.get( 'response_include_headings', True )
+		else '- Omit headings.' )
 	lines.append( f'- Response Format: {response_format}' )
 	lines.append( f'- Action Guidance: {create_docqna_instruction( doc_action )}' )
 	if require_grounding:
@@ -4052,7 +4123,12 @@ def load_sqlite_vec( conn: sqlite3.Connection ) -> bool:
 	try:
 		import sqlite_vec
 		
-		sqlite_vec.load( conn )
+		throw_if( 'conn', conn )
+		conn.enable_load_extension( True )
+		try:
+			sqlite_vec.load( conn )
+		finally:
+			conn.enable_load_extension( False )
 		return True
 	except Exception as e:
 		exception = Error( e )
@@ -4062,47 +4138,82 @@ def load_sqlite_vec( conn: sqlite3.Connection ) -> bool:
 		Logger( ).write( exception )
 		return False
 
-def ensure_schema( dim: int ) -> bool:
-	"""Creates the sqlite-vec virtual table used by Document Q&A retrieval when vector support is available.
+def ensure_schema( dim: int, conn: sqlite3.Connection ) -> bool:
+	"""Initialize the session's vector table.
 
 	Purpose:
-		Creates the sqlite-vec virtual table used by Document Q&A retrieval when vector
-		support is available.
+		Use sqlite-vec 0.1.3 row identifiers to locate document names and chunk
+		text in the matching session rows.
 
 	Args:
-		dim: Embedding dimension.
+		dim (int): Positive embedding dimension.
+		conn (sqlite3.Connection): New connection for this index.
 
 	Returns:
-		bool: Boolean result produced by the operation.
+		bool: True when vector search is available.
 	"""
-	conn = create_connection( )
 	try:
-		ok = load_sqlite_vec( conn )
-		if not ok:
+		throw_if( 'dim', dim )
+		throw_if( 'conn', conn )
+		if not load_sqlite_vec( conn ):
 			return False
-		
-		cur = conn.cursor( )
-		cur.execute(
-			f'''
-			CREATE VIRTUAL TABLE IF NOT EXISTS docqna_vec
-			USING vec0(
-				embedding float[{int( dim )}],
-				doc_name TEXT,
-				chunk TEXT
-			);
-			'''
-		)
-		conn.commit( )
+		conn.execute( f'CREATE VIRTUAL TABLE docqna_vec USING vec0(embedding float[{dim}])' )
 		return True
 	except Exception as e:
 		exception = Error( e )
 		exception.module = 'app'
 		exception.cause = 'ensure_schema'
-		exception.method = 'ensure_schema( dim: int ) -> bool'
+		exception.method = 'ensure_schema( dim: int, conn: sqlite3.Connection ) -> bool'
 		Logger( ).write( exception )
 		return False
-	finally:
+
+def unload_documents( ) -> None:
+	"""Release the active document collection.
+
+	Purpose:
+		Rotate the uploader key before rendering and clear only Document Q&A assets.
+
+	Returns:
+		None: Clears the session's document selection and index.
+	"""
+	conn = st.session_state.pop( 'docqna_connection', None )
+	if conn is not None:
 		conn.close( )
+	st.session_state.update( uploaded=[ ], active_docs=[ ], doc_bytes={ }, docqna_inventory_rows=[ ],
+		docqna_fingerprint='', docqna_chunk_count=0, docqna_vec_ready=False, docqna_fallback_rows=[ ],
+		docqna_last_retrieval=[ ], docqna_ocr_cache={ }, docqna_selection=[ ],
+		docqna_upload_id=st.session_state.get( 'docqna_upload_id', 0 ) + 1 )
+
+def update_document_uploads( ) -> None:
+	"""Synchronize the uploader with the active selection.
+
+	Purpose:
+		Add new documents while retaining prior exclusions and removing missing files.
+
+	Returns:
+		None: Updates the session's document bytes, upload list and selection.
+	"""
+	key = f"docqna_uploads_{st.session_state.get( 'docqna_upload_id', 0 )}"
+	files = st.session_state[ key ]
+	if not files:
+		unload_documents( )
+		return
+	try:
+		contents = { file.name: file.getvalue( ) for file in files }
+		if len( contents ) != len( files ):
+			raise ValueError( 'Use unique file names for the selected documents.' )
+		selected = [ name for name in contents if name in st.session_state.active_docs
+			or name not in st.session_state.doc_bytes ]
+		st.session_state.update( uploaded=files, doc_bytes=contents, active_docs=selected,
+			docqna_selection=selected, docqna_last_retrieval=[ ] )
+	except Exception as e:
+		exception = Error( e )
+		exception.module = 'app'
+		exception.cause = 'Streamlit UI'
+		exception.method = 'update_document_uploads( ) -> None'
+		Logger( ).write( exception )
+		st.error( f'Upload failed. {e}' )
+
 
 def build_docqna_inventory( ) -> List[ Dict[ str, Any ] ]:
 	"""Builds document inventory rows for active uploads, including byte size, extracted text length, and chunk count.
@@ -4146,28 +4257,23 @@ def get_docqna_names( ) -> str:
 		return 'No active documents'
 	return ', '.join( [ str( name ) for name in active_docs ] )
 
-def rebuild_index( embedder: Any | None ) -> None:
-	"""Builds or refreshes the Document Q&A vector index when active documents or chunk settings change.
+def document_index_fingerprint( ) -> str:
+	"""Identify the requested document index.
 
 	Purpose:
-		Builds or refreshes the Document Q&A vector index when active documents or chunk
-		settings change.
+		Keep cache reuse and the diagnostics panel aligned with the active
+		documents, parsing options, embedding inputs and backend selection.
 
-	Args:
-		embedder: Sentence embedding model used to encode document chunks.
+	Returns:
+		str: Digest of the active collection and indexing settings.
 	"""
-	if embedder is None:
-		st.session_state[ 'docqna_vec_ready' ] = False
-		st.session_state[ 'docqna_fallback_rows' ] = [ ]
-		st.session_state[ 'docqna_chunk_count' ] = 0
-		return
-
 	active_docs: List[ str ] = st.session_state.get( 'active_docs', [ ] )
 	doc_bytes: Dict[ str, bytes ] = st.session_state.get( 'doc_bytes', { } )
-	retrieval_chunk_size = int( st.session_state.get( 'retrieval_chunk_size', 1200 ) )
-	retrieval_chunk_overlap = int( st.session_state.get( 'retrieval_chunk_overlap', 200 ) )
-	
+	retrieval_chunk_size = st.session_state.retrieval_chunk_size
+	retrieval_chunk_overlap = st.session_state.retrieval_chunk_overlap
+
 	fp_seed = (
+		f"{st.session_state.retrieval_backend}|{st.session_state.allow_similarity_fallback}|"
 		f'{retrieval_chunk_size}|{retrieval_chunk_overlap}|'
 		f'{bool( st.session_state.get( "ocr_enabled", False ) )}|'
 		f'{bool( st.session_state.get( "prefer_native_pdf_text", True ) )}|'
@@ -4176,98 +4282,86 @@ def rebuild_index( embedder: Any | None ) -> None:
 		f'{str( cfg.MODEL_PATH )}|{str( MMPROJ_PATH_OBJ or "" )}|'
 	)
 	fp_seed += compute_fingerprint( active_docs, doc_bytes )
-	fp = hashlib.sha256( fp_seed.encode( 'utf-8', errors='ignore' ) ).hexdigest( )
-	
-	if fp and fp == st.session_state.get( 'docqna_fingerprint', '' ):
-		st.session_state[ 'docqna_inventory_rows' ] = build_docqna_inventory( )
-		return
-	
-	st.session_state[ 'docqna_fingerprint' ] = fp
-	st.session_state[ 'docqna_chunk_count' ] = 0
-	st.session_state[ 'docqna_fallback_rows' ] = [ ]
-	st.session_state[ 'docqna_inventory_rows' ] = build_docqna_inventory( )
-	
-	dim_value = getattr( embedder, 'get_sentence_embedding_dimension', lambda: 384 )( )
-	dim = int( dim_value ) if dim_value else 384
-	
-	prefer_sqlite_vec = bool( st.session_state.get( 'prefer_sqlite_vec', True ) )
-	vec_ready = False
-	if prefer_sqlite_vec:
-		vec_ready = ensure_schema( dim )
-	
-	st.session_state[ 'docqna_vec_ready' ] = bool( vec_ready )
-	
-	conn = create_connection( )
+	return hashlib.sha256( fp_seed.encode( 'utf-8', errors='ignore' ) ).hexdigest( )
+
+def rebuild_index( embedder: Any ) -> bool:
+	"""Build the selected Document Q&A index.
+
+	Purpose:
+		Stage a replacement in a separate session-local connection so a failed
+		rebuild cannot overwrite the current index or another session's documents.
+
+	Args:
+		embedder (Any): Sentence encoder used for document and query vectors.
+
+	Returns:
+		bool: True when the current selection has a usable index.
+	"""
+	backend = st.session_state[ 'retrieval_backend' ]
+	fallback = backend == 'Automatic' and st.session_state[ 'allow_similarity_fallback' ]
+	active_docs: List[ str ] = st.session_state.get( 'active_docs', [ ] )
+	doc_bytes: Dict[ str, bytes ] = st.session_state.get( 'doc_bytes', { } )
+	retrieval_chunk_size = st.session_state.retrieval_chunk_size
+	retrieval_chunk_overlap = st.session_state.retrieval_chunk_overlap
+	fp = document_index_fingerprint( )
+	if fp == st.session_state[ 'docqna_fingerprint' ] and not st.session_state[ 'docqna_rebuild_each_query' ]:
+		return True
+
+	conn = None
 	try:
-		cur = conn.cursor( )
-		
-		if vec_ready:
+		throw_if( 'embedder', embedder )
+		rows: List[ Tuple[ str, str, bytes ] ] = [ ]
+		for name in active_docs:
+			text = extract_text( doc_bytes[ name ], name )
+			chunks = chunk_text( text, size=retrieval_chunk_size, overlap=retrieval_chunk_overlap ) if text else [ ]
+			if not chunks:
+				st.warning( f'No text could be indexed for {name}.' )
+				return False
+			vectors = np.asarray( embedder.encode( chunks, show_progress_bar=False ), dtype=np.float32 )
+			if (vectors.ndim != 2 or len( vectors ) != len( chunks ) or not vectors.shape[ 1 ]
+				or not np.isfinite( vectors ).all( ) or (rows and vectors[ 0 ].nbytes != len( rows[ 0 ][ 2 ] ))):
+				raise ValueError( 'Incomplete document embeddings.' )
+			rows.extend( (name, chunk, vector.tobytes( )) for chunk, vector in zip( chunks, vectors ) )
+		if not rows:
+			return False
+
+		if backend != 'Cosine Similarity':
 			try:
-				cur.execute( 'DELETE FROM docqna_vec;' )
-				conn.commit( )
+				conn = sqlite3.connect( ':memory:', check_same_thread=False )
+				if not ensure_schema( vectors.shape[ 1 ], conn ):
+					raise RuntimeError( 'sqlite-vec is unavailable.' )
+				with conn:
+					conn.executemany( 'INSERT INTO docqna_vec(rowid, embedding) VALUES (?, ?)',
+						( (idx, row[ 2 ]) for idx, row in enumerate( rows, start=1 ) ) )
 			except Exception as e:
+				if not fallback:
+					raise
+				if conn is not None:
+					conn.close( )
+					conn = None
 				exception = Error( e )
 				exception.module = 'app'
 				exception.cause = 'rebuild_index'
-				exception.method = 'rebuild_index( embedder: Any | None ) -> None'
+				exception.method = 'rebuild_index( embedder: Any ) -> bool'
 				Logger( ).write( exception )
-				st.session_state[ 'docqna_vec_ready' ] = False
-				vec_ready = False
-		
-		total_chunks = 0
-		fallback_rows: List[ Tuple[ str, str, bytes ] ] = [ ]
-		
-		for name in active_docs:
-			b = doc_bytes.get( name )
-			if not b:
-				continue
-			
-			text = extract_text( b, name )
-			if not text:
-				continue
-			
-			chunks = chunk_text(
-				text,
-				size=retrieval_chunk_size,
-				overlap=retrieval_chunk_overlap
-			)
-			if not chunks:
-				continue
-			
-			vecs = embedder.encode( chunks, show_progress_bar=False )
-			vecs = np.asarray( vecs, dtype=np.float32 )
-			
-			if vec_ready:
-				for chunk_text_value, v in zip( chunks, vecs ):
-					cur.execute(
-						'INSERT INTO docqna_vec ( embedding, doc_name, chunk ) VALUES ( ?, ?, ? );',
-						(v.tobytes( ), name, chunk_text_value)
-					)
-			else:
-				for chunk_text_value, v in zip( chunks, vecs ):
-					fallback_rows.append( (name, chunk_text_value, v.tobytes( )) )
-			
-			total_chunks += int( len( chunks ) )
-		
-		conn.commit( )
-		st.session_state[ 'docqna_chunk_count' ] = total_chunks
-		
-		if not vec_ready:
-			st.session_state[ 'docqna_fallback_rows' ] = fallback_rows
-		else:
-			st.session_state[ 'docqna_fallback_rows' ] = [ ]
-	
+				st.warning( 'SQLite vector search is unavailable. Using cosine similarity.' )
+
+		previous = st.session_state.get( 'docqna_connection' )
+		st.session_state.update( docqna_connection=conn, docqna_vec_ready=conn is not None,
+			docqna_fallback_rows=rows, docqna_chunk_count=len( rows ), docqna_fingerprint=fp )
+		if previous is not None:
+			previous.close( )
+		return True
 	except Exception as e:
+		if conn is not None:
+			conn.close( )
 		exception = Error( e )
 		exception.module = 'app'
 		exception.cause = 'rebuild_index'
-		exception.method = 'rebuild_index( embedder: Any | None ) -> None'
+		exception.method = 'rebuild_index( embedder: Any ) -> bool'
 		Logger( ).write( exception )
-		st.session_state[ 'docqna_vec_ready' ] = False
-		st.session_state[ 'docqna_fallback_rows' ] = [ ]
-		st.session_state[ 'docqna_chunk_count' ] = 0
-	finally:
-		conn.close( )
+		st.error( f'Could not build the document index. {e}' )
+		return False
 
 def retrieve_chunks( query: str, k: int = None ) -> List[ Tuple[ str, str, float ] ]:
 	"""Retrieves top-ranked document chunks for a query using sqlite-vec when available and cosine fallback otherwise.
@@ -4285,15 +4379,15 @@ def retrieve_chunks( query: str, k: int = None ) -> List[ Tuple[ str, str, float
 	"""
 	if not query or not query.strip( ):
 		return [ ]
-	if embedder is None:
-		st.session_state[ 'docqna_vec_ready' ] = False
-		st.session_state[ 'docqna_fallback_rows' ] = [ ]
+	if not st.session_state[ 'active_docs' ]:
 		return [ ]
-	
+	if embedder is None:
+		st.error( 'The embedding model is unavailable.' )
+		return [ ]
+
 	try:
-		if bool( st.session_state.get( 'docqna_rebuild_each_query', False ) ):
-			st.session_state[ 'docqna_fingerprint' ] = ''
-		rebuild_index( embedder )
+		if not rebuild_index( embedder ):
+			return [ ]
 		k_value = int( k ) if k is not None else int( st.session_state.get( 'retrieval_k', 6 ) )
 		if k_value <= 0:
 			k_value = 6
@@ -4305,38 +4399,28 @@ def retrieve_chunks( query: str, k: int = None ) -> List[ Tuple[ str, str, float
 		exception.cause = 'retrieve_chunks'
 		exception.method = 'retrieve_chunks( query: str, k: int ) -> List[Tuple[str, str, float]]'
 		Logger( ).write( exception )
+		st.error( f'Could not encode the document query. {e}' )
 		return [ ]
-	backend = str( st.session_state.get( 'retrieval_backend', 'Automatic' ) )
-	use_vector_backend = backend in ( 'Automatic', 'sqlite-vec' )
-	if use_vector_backend and bool( st.session_state.get( 'docqna_vec_ready', False ) ):
-		conn = create_connection( )
+	backend = st.session_state[ 'retrieval_backend' ]
+	if st.session_state[ 'docqna_vec_ready' ]:
 		try:
-			load_sqlite_vec( conn )
-			cur = conn.cursor( )
-			cur.execute(
-				'''
-                SELECT doc_name, chunk, distance
-                FROM docqna_vec
-                WHERE embedding MATCH ?
-                ORDER BY distance ASC LIMIT ?;
-				''',
-				(qv.tobytes( ), int( k_value )) )
-			rows = cur.fetchall( )
-			return [ (r[ 0 ], r[ 1 ], float( r[ 2 ] )) for r in rows ]
+			conn = st.session_state[ 'docqna_connection' ]
+			hits = conn.execute( """
+				SELECT rowid, distance FROM docqna_vec
+				WHERE embedding MATCH ? AND k = ? ORDER BY distance
+			""", (qv.tobytes( ), k_value) ).fetchall( )
+			rows = st.session_state[ 'docqna_fallback_rows' ]
+			return [ (rows[ idx - 1 ][ 0 ], rows[ idx - 1 ][ 1 ], distance) for idx, distance in hits ]
 		except Exception as e:
 			exception = Error( e )
 			exception.module = 'app'
 			exception.cause = 'retrieve_chunks'
 			exception.method = 'retrieve_chunks( query: str, k: int ) -> List[Tuple[str, str, float]]'
 			Logger( ).write( exception )
-			st.session_state[ 'docqna_vec_ready' ] = False
-		finally:
-			conn.close( )
-	
-	if backend == 'sqlite-vec':
-		return [ ]
-	if not bool( st.session_state.get( 'allow_similarity_fallback', True ) ):
-		return [ ]
+			if backend != 'Automatic' or not st.session_state[ 'allow_similarity_fallback' ]:
+				st.error( f'SQLite vector retrieval failed. {e}' )
+				return [ ]
+			st.warning( 'SQLite vector retrieval failed. Using cosine similarity.' )
 	
 	fallback_rows: List[ Tuple[ str, str, bytes ] ] = st.session_state.get( 'docqna_fallback_rows',
 		[ ] )
@@ -4374,7 +4458,7 @@ def build_docqna_input( user_query: str, k: int = None ) -> str:
 		k: Number of chunks to retrieve.
 
 	Returns:
-		str: Text produced by the operation.
+		str: Grounded request or an empty string when no evidence is available.
 	"""
 	doc_instruction_block = build_instruction_block( )
 	hits = retrieve_chunks( user_query, k=k )
@@ -4408,8 +4492,8 @@ def build_docqna_input( user_query: str, k: int = None ) -> str:
 			'Use the following retrieved document excerpts as the evidence base for your answer.\n\n'
 			f'{context}' )
 	else:
-		prompt_parts.append(
-			'No retrieved document excerpts were available for this question.' )
+		st.warning( 'Load an active document with retrievable text or supply semantic context.' )
+		return ''
 	
 	prompt_parts.append( f'User Request:\n{user_query}\n\nAnswer:' )
 	return '\n\n'.join( prompt_parts ).strip( )
@@ -5227,10 +5311,10 @@ elif mode == 'Document Q&A':
 						key='docqna_action_detail' )
 				with action_c3:
 					st.markdown( '<br>', unsafe_allow_html=True )
-					run_action = st.button( 'Run Action', key='doc_run_action', width='stretch' )
+					run_action = st.button( 'Run Action', key='doc_run_action', width='stretch',
+						disabled=st.session_state.docqna_action == 'Answer Question' )
 				if run_action:
-					action_name = str( st.session_state.get( 'docqna_action', 'Answer Question' ) )
-					action_detail = str( st.session_state.get( 'docqna_action_detail', 'Standard' ) )
+					action_name = st.session_state.docqna_action
 					action_prompts = {
 						'Summarize Active Document': 'Summarize the active document set clearly and faithfully.',
 						'Extract Key Points': 'Extract the key points from the active document set.',
@@ -5247,20 +5331,7 @@ elif mode == 'Document Q&A':
 						'Extract Action Items': 'Extract action items and responsible parties when supported.',
 						'Identify Contradictions': 'Identify material contradictions or inconsistencies across the active documents.',
 						'Identify Missing Information': 'Identify information required by the request that is absent from the active documents.' }
-					if action_name != 'Answer Question':
-						action_prompt = action_prompts.get( action_name, 'Summarize the active document set.' )
-						action_prompt += f'\nDetail Level: {action_detail}.'
-						with st.chat_message( 'assistant' ):
-							out = st.empty( )
-							response = run_direct_llm_turn( system_instruction=get_effective_system_instructions( ), user_input=build_docqna_input( user_query=action_prompt,
-								k=int( st.session_state.get( 'retrieval_k', 6 ) ) ),
-								temperature=float( st.session_state.get( 'temperature', 0.0 ) ),
-								top_p=float( st.session_state.get( 'top_percent', 0.95 ) ),
-								repeat_penalty=float( st.session_state.get( 'repeat_penalty', 1.1 ) ),
-								max_tokens=int( st.session_state.get( 'max_tokens', 1024 ) ) or 1024,
-								stream=True, output=out, response_format=str( st.session_state.get( 'response_format', 'Markdown' ) ) )
-						save_message( 'assistant', response )
-						st.session_state.messages.append( ('assistant', response) )
+					action_prompt = action_prompts[ action_name ]
 				if st.button( label='Reset', key='doc_action_controls_reset', width='stretch', icon='🔄' ):
 					for key in [ 'docqna_action', 'docqna_action_detail' ]:
 						if key in st.session_state:
@@ -5421,56 +5492,24 @@ elif mode == 'Document Q&A':
 				
 				uploaded = st.file_uploader( label='Upload document(s) (PDF, TXT, DOCX)',
 					type=[ 'pdf', 'txt', 'docx' ], accept_multiple_files=True,
-					label_visibility='visible' )
-				
-				if uploaded is not None and isinstance( uploaded, list ) and len( uploaded ) > 0:
-					st.session_state.uploaded = uploaded
-					names: List[ str ] = [ f.name for f in uploaded if getattr( f, 'name', None ) ]
-					st.session_state.active_docs = names
-					if 'doc_bytes' not in st.session_state or not isinstance(
-							st.session_state.doc_bytes, dict ):
-						st.session_state.doc_bytes = { }
-					
-					for f in uploaded:
-						try:
-							if getattr( f, 'name', None ):
-								st.session_state.doc_bytes[ f.name ] = f.getvalue( )
-						except Exception as e:
-							exception = Error( e )
-							exception.module = 'app'
-							exception.cause = 'Streamlit UI'
-							exception.method = 'streamlit_ui_block() -> None'
-							Logger( ).write( exception )
-							continue
-					
-					st.session_state[ 'docqna_inventory_rows' ] = build_docqna_inventory( )
+					label_visibility='visible', on_change=update_document_uploads,
+					key=f"docqna_uploads_{st.session_state.get( 'docqna_upload_id', 0 )}" )
+
+				if st.session_state.doc_bytes:
+					if 'docqna_selection' not in st.session_state:
+						st.session_state.docqna_selection = st.session_state.active_docs
+					selected_docs = st.multiselect( label='Active Documents',
+						options=list( st.session_state.doc_bytes ), key='docqna_selection' )
+					if selected_docs != st.session_state.active_docs:
+						st.session_state.docqna_last_retrieval = [ ]
+					st.session_state.active_docs = selected_docs
+					st.session_state.docqna_inventory_rows = build_docqna_inventory( )
 				else:
 					st.info( 'Load a document.' )
+
+				st.button( label='Unload Document(s)', width='stretch', on_click=unload_documents )
 				
-				if st.session_state.get( 'active_docs' ):
-					st.multiselect( label='Active Documents',
-						options=[ f.name for f in st.session_state.get( 'uploaded', [ ] ) ],
-						default=st.session_state.get( 'active_docs', [ ] ),
-						key='active_docs' )
-				
-				unload = st.button( label='Unload Document(s)', width='stretch' )
-				if unload:
-					st.session_state.uploaded = [ ]
-					st.session_state.active_docs = [ ]
-					st.session_state.doc_bytes = { }
-					st.session_state[ 'docqna_inventory_rows' ] = [ ]
-					st.session_state[ 'docqna_fingerprint' ] = ''
-					st.session_state[ 'docqna_chunk_count' ] = 0
-					st.session_state[ 'docqna_fallback_rows' ] = [ ]
-					st.session_state[ 'docqna_last_retrieval' ] = [ ]
-					st.rerun( )
-				
-				if bool( st.session_state.get( 'show_docqna_diagnostics', False ) ):
-					st.caption(
-						f'Chunk Size: {int( st.session_state.get( 'retrieval_chunk_size', 1200 ) )} '
-						f'| Chunk Overlap: {int( st.session_state.get( 'retrieval_chunk_overlap', 200 ) )} '
-						f'| Index Ready: {bool( st.session_state.get( 'docqna_vec_ready', False ) )} '
-						f'| Chunk Count: {int( st.session_state.get( 'docqna_chunk_count', 0 ) )}' )
+				index_status = st.empty( )
 				if bool( st.session_state.get( 'show_ocr_status', True ) ):
 					st.caption( f'OCR Enabled: {bool( st.session_state.get( "ocr_enabled", False ) )} '
 						f'| Vision Runtime: {vision_runtime_available( )} '
@@ -5542,57 +5581,55 @@ elif mode == 'Document Q&A':
 		# Chat Input
 		# ------------------------------------------------------------------
 		user_input = st.chat_input( 'Ask a question about the document' )
-		if user_input and isinstance( user_input, str ) and user_input.strip( ):
+		if run_action:
+			user_input = action_prompt
+		if user_input and user_input.strip( ):
 			user_input = user_input.strip( )
-			
-			if 'messages' not in st.session_state or not isinstance(
-					st.session_state.messages, list ):
-				st.session_state.messages = [ ]
-			
-			save_message( 'user', user_input )
-			st.session_state.messages.append( ('user', user_input) )
-			
-			with st.chat_message( 'user' ):
-				st.markdown( user_input )
-			
 			doc_user_input = build_docqna_input( user_query=user_input,
 				k=int( st.session_state.get( 'retrieval_k', 6 ) ) )
-			
-			if not doc_user_input or not isinstance( doc_user_input,
-					str ) or not doc_user_input.strip( ):
-				doc_user_input = user_input
-			
-			with st.chat_message( 'assistant' ):
-				out = st.empty( )
-				response = run_direct_llm_turn( system_instruction=get_effective_system_instructions( ), user_input=doc_user_input,
-					temperature=float( st.session_state.get( 'temperature', 0.0 ) ),
-					top_p=float( st.session_state.get( 'top_percent', 0.95 ) ),
-					repeat_penalty=float( st.session_state.get( 'repeat_penalty', 1.1 ) ),
-					max_tokens=int( st.session_state.get( 'max_tokens', 1024 ) ) or 1024,
-					stream=True, output=out, response_format=str( st.session_state.get( 'response_format', 'Markdown' ) ) )
-			
-			if response is None:
-				response = ''
-			elif not isinstance( response, str ):
-				response = str( response )
-			
-			response = response.strip( )
-			save_message( 'assistant', response )
-			st.session_state.messages.append( ('assistant', response) )
-			if bool( st.session_state.get( 'show_retrieved_chunks', True ) ):
-				hits = st.session_state.get( 'docqna_last_retrieval', [ ] )
-				if hits:
-					with st.expander( 'Retrieved Chunks', expanded=False ):
-						for idx, hit in enumerate( hits, start=1 ):
-							doc_name = str( hit[ 0 ] )
-							chunk_text_value = str( hit[ 1 ] )
-							score_value = hit[ 2 ]
-							
-							st.markdown( f'**{idx}. {doc_name}**' )
-							st.caption( f'Score / Distance: {score_value}' )
-							st.text_area( label=f'Chunk {idx}', value=chunk_text_value,
-								height=140, disabled=True, key=f'doc_hit_{idx}' )
-		
+			if doc_user_input:
+				if not run_action:
+					save_message( 'user', user_input )
+					st.session_state.messages.append( ('user', user_input) )
+					with st.chat_message( 'user' ):
+						st.markdown( user_input )
+
+				with st.chat_message( 'assistant' ):
+					out = st.empty( )
+					response = run_direct_llm_turn( system_instruction=get_effective_system_instructions( ), user_input=doc_user_input,
+						temperature=float( st.session_state.get( 'temperature', 0.0 ) ),
+						top_p=float( st.session_state.get( 'top_percent', 0.95 ) ),
+						repeat_penalty=float( st.session_state.get( 'repeat_penalty', 1.1 ) ),
+						max_tokens=int( st.session_state.get( 'max_tokens', 1024 ) ) or 1024,
+						stream=True, output=out, response_format=str( st.session_state.get( 'response_format', 'Markdown' ) ) )
+
+				if response and response.strip( ):
+					response = response.strip( )
+					save_message( 'assistant', response )
+					st.session_state.messages.append( ('assistant', response) )
+				if bool( st.session_state.get( 'show_retrieved_chunks', True ) ):
+					hits = st.session_state.get( 'docqna_last_retrieval', [ ] )
+					if hits:
+						with st.expander( 'Retrieved Chunks', expanded=False ):
+							for idx, hit in enumerate( hits, start=1 ):
+								doc_name = str( hit[ 0 ] )
+								chunk_text_value = str( hit[ 1 ] )
+								score_value = hit[ 2 ]
+
+								st.markdown( f'**{idx}. {doc_name}**' )
+								st.caption( f'Score / Distance: {score_value}' )
+								st.text_area( label=f'Chunk {idx}', value=chunk_text_value,
+									height=140, disabled=True, key=f'doc_hit_{idx}' )
+
+
+		if st.session_state.show_docqna_diagnostics:
+			ready = bool( st.session_state.active_docs ) and document_index_fingerprint( ) == st.session_state.docqna_fingerprint
+			index_status.caption(
+				f'Chunk Size: {st.session_state.retrieval_chunk_size} '
+				f'| Chunk Overlap: {st.session_state.retrieval_chunk_overlap} '
+				f'| Index Ready: {ready} '
+				f'| Chunk Count: {st.session_state.docqna_chunk_count if ready else 0}' )
+
 		if st.button( '🧹 Clear Chat', key='doc_clear_chat' ):
 			clear_history( )
 			st.session_state.messages = [ ]
@@ -5753,7 +5790,7 @@ elif mode == 'Semantic Search':
 					rows = decode_embedding_rows( )
 					st.session_state[ 'semantic_index_chunk_count' ] = len( rows )
 					if len( rows ) > 0:
-						st.session_state[ 'semantic_index_dim' ] = int( rows[ 0 ][ 2 ].shape[ 0 ] )
+						st.session_state[ 'semantic_index_dim' ] = int( rows[ 0 ][ 1 ].shape[ 0 ] )
 					else:
 						st.session_state[ 'semantic_index_dim' ] = 0
 					st.success( 'Diagnostics refreshed.' )
@@ -5832,6 +5869,29 @@ elif mode == 'Prompt Engineering':
 			st.session_state.pe_category = ''
 			st.session_state.pe_text = ''
 		
+		def delete_selected_prompt( ) -> None:
+			"""Delete the selected template.
+
+			Purpose:
+				Clear editor values before Streamlit recreates their widgets.
+
+			Returns:
+				None: Updates the database and prompt selection.
+			"""
+			try:
+				delete_prompt( st.session_state.pe_selected_id )
+				reset_prompt_selection( )
+				st.session_state.pop( 'prompt_table', None )
+				st.success( 'Deleted.' )
+			except Exception as e:
+				exception = Error( e )
+				exception.module = 'app'
+				exception.cause = 'Prompt Engineering'
+				exception.method = 'delete_selected_prompt( ) -> None'
+				Logger( ).write( exception )
+				st.error( f'Could not delete the prompt. {e}' )
+
+
 		def load_prompt_for_edit( pid: int ) -> None:
 			"""Loads a prompt record into the Prompt Engineering edit surface.
 
@@ -6131,10 +6191,8 @@ elif mode == 'Prompt Engineering':
 						st.session_state.pe_selected_id = insert_prompt( prompt_data )
 					st.success( 'Saved.' )
 			with c2:
-				if st.session_state.pe_selected_id and st.button( 'Delete' ):
-					delete_prompt( int( st.session_state.pe_selected_id ) )
-					reset_prompt_selection( )
-					st.success( 'Deleted.' )
+				if st.session_state.pe_selected_id:
+					st.button( 'Delete', on_click=delete_selected_prompt )
 			with c3:
 				st.button( '🧹 Clear Selection', on_click=reset_prompt_selection )
 
@@ -6414,19 +6472,7 @@ elif mode == 'Data Management':
 			if st.button( 'Refresh AI Asset Counts', width='stretch' ):
 				st.session_state[ 'dm_asset_counts' ] = get_ai_asset_counts( )
 			
-			asset_counts = st.session_state.get( 'dm_asset_counts', { } )
-			if asset_counts:
-				ac1, ac2, ac3, ac4 = st.columns( [ 0.25, 0.25, 0.25, 0.25 ] )
-				with ac1:
-					st.metric( 'Documents', int( asset_counts.get( 'documents', 0 ) ) )
-				with ac2:
-					st.metric( 'Document Chunks',
-						int( asset_counts.get( 'document_chunks', 0 ) ) )
-				with ac3:
-					st.metric( 'Document Embeddings',
-						int( asset_counts.get( 'document_embeddings', 0 ) ) )
-				with ac4:
-					st.metric( 'Images', int( asset_counts.get( 'images', 0 ) ) )
+			asset_panel = st.container( )
 			
 			asset_admin_c1, asset_admin_c2 = st.columns( [ 0.5, 0.5 ], border=True )
 			
@@ -6445,9 +6491,25 @@ elif mode == 'Data Management':
 			with asset_admin_c2:
 				if st.button( 'Purge Orphaned AI Assets', width='stretch' ):
 					purge_result = purge_orphaned_ai_assets( )
+					st.session_state[ 'dm_asset_counts' ] = get_ai_asset_counts( )
 					st.success( f'Deleted chunks: {purge_result[ "deleted_chunks" ]}, '
 					            f'deleted embeddings: {purge_result[ "deleted_embeddings" ]}' )
-			
+
+			with asset_panel:
+				asset_counts = st.session_state.get( 'dm_asset_counts', { } )
+				if asset_counts:
+					ac1, ac2, ac3, ac4 = st.columns( [ 0.25, 0.25, 0.25, 0.25 ] )
+					with ac1:
+						st.metric( 'Documents', int( asset_counts.get( 'documents', 0 ) ) )
+					with ac2:
+						st.metric( 'Document Chunks',
+							int( asset_counts.get( 'document_chunks', 0 ) ) )
+					with ac3:
+						st.metric( 'Document Embeddings',
+							int( asset_counts.get( 'document_embeddings', 0 ) ) )
+					with ac4:
+						st.metric( 'Images', int( asset_counts.get( 'images', 0 ) ) )
+
 			st.markdown( cfg.BLUE_DIVIDER, unsafe_allow_html=True )
 			
 			st.subheader( 'Data Profiling' )
