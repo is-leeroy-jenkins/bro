@@ -46,13 +46,14 @@ from __future__ import annotations
 
 import base64
 import hashlib
+from contextlib import closing, contextmanager
 from io import BytesIO
 import os
 import re
 import sqlite3
 import time
 from pathlib import Path
-from typing import Any, Dict, List, Tuple
+from typing import Any, Dict, Iterator, List, Optional, Tuple
 import numpy as np
 import pandas as pd
 import plotly.express as px
@@ -2568,6 +2569,131 @@ def create_connection( ) -> sqlite3.Connection:
 	"""
 	return sqlite3.connect( cfg.DB_PATH )
 
+MANAGED_TABLES = { 'chat_history', 'embeddings', 'prompts', 'documents', 'document_chunks',
+	'document_embeddings', 'images', 'docqna_vec' }
+
+def quote_identifier( name: str ) -> str:
+	"""Quote a SQLite object name.
+
+	Purpose:
+		Keep catalog names, including spaces and embedded quotes, intact.
+
+	Args:
+		name (str): Table or column identifier.
+
+	Returns:
+		str: Double-quoted SQL identifier.
+	"""
+	throw_if( 'name', name )
+	return '"' + name.replace( '"', '""' ) + '"'
+
+@contextmanager
+def database_operation( message: str ) -> Iterator[ None ]:
+	"""Report the outcome of a Data Management mutation.
+
+	Purpose:
+		Log failed operations and refresh all tabs after a committed change.
+
+	Args:
+		message (str): Confirmation shown after a successful rerun.
+
+	Returns:
+		Iterator[None]: Context for one database action.
+	"""
+	try:
+		throw_if( 'message', message )
+		yield
+	except Exception as e:
+		exception = Error( e )
+		exception.module = 'app'
+		exception.cause = 'Data Management'
+		exception.method = 'database_operation( message: str ) -> Iterator[ None ]'
+		Logger( ).write( exception )
+		st.error( f'Operation failed. {e}' )
+	else:
+		st.session_state.dm_notice = message
+		if st.session_state.get( 'dm_asset_counts' ):
+			st.session_state.dm_asset_counts = get_ai_asset_counts( )
+		st.rerun( )
+
+def check_table_references( conn: sqlite3.Connection, table: str ) -> None:
+	"""Check whether another table depends on a drop target.
+
+	Purpose:
+		Prevent implicit deletion of child records during table replacement or removal.
+
+	Args:
+		conn (sqlite3.Connection): Connection holding the write transaction.
+		table (str): Proposed target table.
+
+	Returns:
+		None: The table has no incoming foreign keys.
+
+	Raises:
+		ValueError: Another table references the target.
+	"""
+	throw_if( 'conn', conn )
+	throw_if( 'table', table )
+	dependency = conn.execute( """
+		SELECT t.name FROM sqlite_master AS t JOIN pragma_foreign_key_list(t.name) AS fk
+		WHERE t.type = 'table' AND t.name <> ? COLLATE NOCASE
+			AND fk."table" = ? COLLATE NOCASE LIMIT 1
+	""", (table, table) ).fetchone( )
+	if dependency:
+		raise ValueError( f'Cannot remove {table} while {dependency[ 0 ]} references it.' )
+
+def import_workbook( content: bytes, overwrite: bool ) -> None:
+	"""Import all worksheets in one transaction.
+
+	Purpose:
+		Validate identifiers before replacing user tables. Preserve application
+		tables and roll back every worksheet if any write fails.
+
+	Args:
+		content (bytes): Uploaded XLSX data.
+		overwrite (bool): Whether existing user tables may be replaced.
+
+	Returns:
+		None: Commits the workbook on success.
+
+	Raises:
+		ValueError: If names are missing, ambiguous or reserved.
+		sqlite3.Error: If a database operation fails.
+	"""
+	throw_if( 'content', content )
+	sheets = pd.read_excel( BytesIO( content ), sheet_name=None, header=None, keep_default_na=False )
+	prepared = { }
+	for sheet, df_sheet in sheets.items( ):
+		name = create_identifier( sheet )
+		if name.casefold( ) in MANAGED_TABLES or name.lower( ).startswith( 'sqlite_' ):
+			raise ValueError( f'Protected table name "{name}".' )
+		if name.casefold( ) in prepared or df_sheet.empty:
+			raise ValueError( f'Duplicate table name or empty sheet "{sheet}".' )
+		columns = [ create_identifier( str( label ) ) for label in df_sheet.iloc[ 0 ] ]
+		if len( { label.casefold( ) for label in columns } ) != len( columns ):
+			raise ValueError( f'Duplicate column names in "{sheet}".' )
+		df_rows = df_sheet.iloc[ 1: ].copy( )
+		df_rows.columns = columns
+		df_rows = df_rows.mask( df_rows.eq( '' ) ).infer_objects( )
+		prepared[ name.casefold( ) ] = (name, df_rows)
+
+	with create_connection( ) as conn:
+		conn.execute( 'PRAGMA foreign_keys = ON' )
+		conn.execute( 'BEGIN IMMEDIATE' )
+		for name, df_rows in prepared.values( ):
+			target = quote_identifier( name )
+			if overwrite:
+				check_table_references( conn, name )
+				conn.execute( f'DROP TABLE IF EXISTS {target}' )
+			definitions = ', '.join( f'{quote_identifier( col )} {get_sqlite_type( dtype )}'
+				for col, dtype in df_rows.dtypes.items( ) )
+			conn.execute( f'CREATE TABLE {target} ({definitions})' )
+			markers = ', '.join( '?' for col in df_rows.columns )
+			conn.executemany( f'INSERT INTO {target} VALUES ({markers})',
+				( tuple( None if pd.isna( value ) else value.isoformat( ) if isinstance( value, pd.Timestamp )
+					else value for value in row ) for row in df_rows.itertuples( index=False, name=None ) ) )
+
+
 def list_tables( ) -> List[ str ]:
 	"""Returns table names from the configured SQLite database for Data Management browsing and administration workflows.
 
@@ -2579,7 +2705,9 @@ def list_tables( ) -> List[ str ]:
 		List[str]: Result produced by the operation.
 	"""
 	with create_connection( ) as conn:
-		_query = "SELECT name FROM sqlite_master WHERE type='table' ORDER BY name;"
+		_query = """SELECT name FROM pragma_table_list
+			WHERE schema = 'main' AND type = 'table' AND name NOT GLOB 'sqlite_*'
+			ORDER BY name"""
 		rows = conn.execute( _query ).fetchall( )
 		return [ r[ 0 ] for r in rows ]
 
@@ -2596,7 +2724,28 @@ def create_schema( table: str ) -> List[ Tuple ]:
 		List[Tuple]: Result produced by the operation.
 	"""
 	with create_connection( ) as conn:
-		return conn.execute( f'PRAGMA table_info("{table}");' ).fetchall( )
+		return conn.execute( 'SELECT * FROM pragma_table_info(?)', (table,) ).fetchall( )
+
+def row_identifier( table: str ) -> str:
+	"""Resolve the accessible SQLite row identifier.
+
+	Purpose:
+		Avoid addressing a user-defined column that shadows a rowid alias.
+
+	Args:
+		table (str): Selected table name.
+
+	Returns:
+		str: Available rowid alias, or an empty string for key-only tables.
+	"""
+	throw_if( 'table', table )
+	with create_connection( ) as conn:
+		row = conn.execute( "SELECT wr FROM pragma_table_list WHERE schema='main' AND name=?", (table,) ).fetchone( )
+		if not row or row[ 0 ]:
+			return ''
+		names = { col[ 0 ].casefold( ) for col in conn.execute( 'SELECT name FROM pragma_table_xinfo(?)', (table,) ) }
+	return next( (key for key in ( 'rowid', '_rowid_', 'oid' ) if key not in names), '' )
+
 
 def read_table( table: str, limit: int = None, offset: int = 0 ) -> pd.DataFrame:
 	"""Reads rows from a selected SQLite table into a pandas DataFrame with optional paging controls.
@@ -2613,17 +2762,21 @@ def read_table( table: str, limit: int = None, offset: int = 0 ) -> pd.DataFrame
 	Returns:
 		pd.DataFrame: DataFrame produced by the operation.
 	"""
-	columns = { column[ 1 ].casefold( ) for column in create_schema( table ) }
-	alias = 'rowid'
-	while alias in columns:
-		alias = '_' + alias
-	identifier = next( (name for name in ( 'rowid', '_rowid_', 'oid' ) if name not in columns), None )
-	projection = f'{identifier} AS "{alias}", *' if identifier else '*'
-	query = f'SELECT {projection} FROM "{table}"'
-	if limit:
-		query += f" LIMIT {limit} OFFSET {offset}"
+	throw_if( 'table', table )
+	identifier = row_identifier( table )
+	projection = f'{identifier} AS "{identifier}", *' if identifier else '*'
+	query = f'SELECT {projection} FROM {quote_identifier( table )}'
+	params = [ ]
+	if limit is not None:
+		if limit <= 0 or offset < 0:
+			raise ValueError( 'Invalid page size or offset.' )
+		order = identifier or ', '.join( quote_identifier( col[ 1 ] ) for col in create_schema( table ) if col[ 5 ] )
+		if not order:
+			order = '1'
+		query += f' ORDER BY {order} LIMIT ? OFFSET ?'
+		params = [ limit, offset ]
 	with create_connection( ) as conn:
-		return pd.read_sql_query( query, conn )
+		return pd.read_sql_query( query, conn, params=params )
 
 def drop_table( table: str ) -> None:
 	"""Drops a selected SQLite table when requested by the Data Management administration workflow.
@@ -2635,186 +2788,52 @@ def drop_table( table: str ) -> None:
 	Args:
 		table: SQLite table name.
 	"""
-	if not table:
-		return
-	
+	throw_if( 'table', table )
+	if table.casefold( ) in MANAGED_TABLES:
+		raise ValueError( 'Application tables cannot be dropped.' )
 	with create_connection( ) as conn:
-		conn.execute( f'DROP TABLE IF EXISTS "{table}";' )
-		conn.commit( )
+		conn.execute( 'BEGIN IMMEDIATE' )
+		check_table_references( conn, table )
+		conn.execute( f'DROP TABLE {quote_identifier( table )}' )
 
 def rename_table( old_name: str, new_name: str ) -> None:
-	"""Renames a SQLite table using native ALTER TABLE support or a schema-preserving rebuild fallback.
+	"""Rename a table.
 
 	Purpose:
-		Renames a SQLite table using native ALTER TABLE support or a schema-preserving
-		rebuild fallback.
+		Let SQLite update dependent objects and reject conflicting names.
 
 	Args:
-		old_name: Existing table or column name.
-		new_name: Replacement table or column name.
+		old_name (str): Current table name.
+		new_name (str): New table name.
+
+	Returns:
+		None: Updates the database schema.
 	"""
-	if not old_name or not new_name:
-		return
-	
+	throw_if( 'old_name', old_name )
+	throw_if( 'new_name', new_name )
 	with create_connection( ) as conn:
-		try:
-			conn.execute( f'ALTER TABLE "{old_name}" RENAME TO "{new_name}";' )
-			conn.commit( )
-			return
-		except Exception as e:
-			exception = Error( e )
-			exception.module = 'app'
-			exception.cause = 'rename_table'
-			exception.method = 'rename_table( old_name: str, new_name: str ) -> None'
-			Logger( ).write( exception )
-			pass
-		
-		row = conn.execute(
-			"""
-            SELECT sql
-            FROM sqlite_master
-            WHERE type ='table' AND name =?
-			""",
-			(old_name,)
-		).fetchone( )
-		
-		if not row or not row[ 0 ]:
-			raise ValueError( "Table definition not found." )
-		
-		create_sql = row[ 0 ]
-		indexes = conn.execute(
-			"""
-            SELECT sql
-            FROM sqlite_master
-            WHERE type ='index' AND tbl_name=? AND sql IS NOT NULL
-			""",
-			(old_name,)
-		).fetchall( )
-		
-		open_paren = create_sql.find( "(" )
-		if open_paren == -1:
-			raise ValueError( "Malformed CREATE TABLE statement." )
-		
-		temp_name = f"{new_name}__rebuild_temp"
-		conn.execute( "BEGIN" )
-		conn.execute( f'CREATE TABLE "{temp_name}" {create_sql[ open_paren: ]}' )
-		cols = [ r[ 1 ] for r in conn.execute( f'PRAGMA table_info("{old_name}");' ).fetchall( ) ]
-		col_list = ", ".join( [ f'"{c}"' for c in cols ] )
-		
-		conn.execute(
-			f'INSERT INTO "{temp_name}" ({col_list}) SELECT {col_list} FROM "{old_name}";'
-		)
-		
-		conn.execute( f'DROP TABLE "{old_name}";' )
-		conn.execute( f'ALTER TABLE "{temp_name}" RENAME TO "{new_name}";' )
-		
-		for idx in indexes:
-			idx_sql = idx[ 0 ]
-			if idx_sql:
-				idx_sql = idx_sql.replace( f'ON "{old_name}"', f'ON "{new_name}"' )
-				conn.execute( idx_sql )
-		
-		conn.commit( )
+		conn.execute( f'ALTER TABLE {quote_identifier( old_name )} RENAME TO {quote_identifier( new_name )}' )
 
 def rename_column( table_name: str, old_name: str, new_name: str ) -> None:
-	"""Renames a SQLite table column using native ALTER TABLE support or a schema-preserving rebuild fallback.
+	"""Rename a column.
 
 	Purpose:
-		Renames a SQLite table column using native ALTER TABLE support or a schema-
-		preserving rebuild fallback.
+		Preserve constraints, triggers and indexes using SQLite's native operation.
 
 	Args:
-		table_name: SQLite table name.
-		old_name: Existing table or column name.
-		new_name: Replacement table or column name.
+		table_name (str): Existing table.
+		old_name (str): Existing column.
+		new_name (str): Replacement name.
+
+	Returns:
+		None: Updates the database schema.
 	"""
-	if not table_name or not old_name or not new_name:
-		return
-	
+	throw_if( 'table_name', table_name )
+	throw_if( 'old_name', old_name )
+	throw_if( 'new_name', new_name )
 	with create_connection( ) as conn:
-		try:
-			conn.execute(
-				f'ALTER TABLE "{table_name}" RENAME COLUMN "{old_name}" TO "{new_name}";'
-			)
-			conn.commit( )
-			return
-		except Exception as e:
-			exception = Error( e )
-			exception.module = 'app'
-			exception.cause = 'rename_column'
-			exception.method = 'rename_column( table_name: str, old_name: str, new_name: str ) -> None'
-			Logger( ).write( exception )
-			pass
-		
-		row = conn.execute( """
-                            SELECT sql
-                            FROM sqlite_master
-                            WHERE type ='table' AND name =?
-		                    """, (table_name,) ).fetchone( )
-		
-		if not row or not row[ 0 ]:
-			raise ValueError( "Table definition not found." )
-		
-		create_sql = row[ 0 ]
-		indexes = conn.execute( """
-                                SELECT sql
-                                FROM sqlite_master
-                                WHERE type ='index' AND tbl_name=? AND sql IS NOT NULL
-		                        """, (table_name,) ).fetchall( )
-		
-		schema = conn.execute( f'PRAGMA table_info("{table_name}");' ).fetchall( )
-		cols = [ r[ 1 ] for r in schema ]
-		if old_name not in cols:
-			raise ValueError( "Column not found." )
-		
-		mapped_cols = [ (new_name if c == old_name else c) for c in cols ]
-		temp_table = f"{table_name}__rebuild_temp"
-		col_defs: List[ str ] = [ ]
-		pk_cols = [ r for r in schema if int( r[ 5 ] or 0 ) > 0 ]
-		single_pk = len( pk_cols ) == 1
-		
-		for row in schema:
-			col_name = row[ 1 ]
-			col_type = row[ 2 ] or ''
-			not_null = int( row[ 3 ] or 0 )
-			default_value = row[ 4 ]
-			pk = int( row[ 5 ] or 0 )
-			
-			out_name = new_name if col_name == old_name else col_name
-			col_def = f'"{out_name}" {col_type}'.strip( )
-			
-			if not_null:
-				col_def += ' NOT NULL'
-			
-			if default_value is not None:
-				col_def += f' DEFAULT {default_value}'
-			
-			if single_pk and pk == 1:
-				col_def += ' PRIMARY KEY'
-			
-			col_defs.append( col_def )
-		
-		new_create_sql = f'CREATE TABLE "{temp_table}" ({", ".join( col_defs )});'
-		
-		old_select = ", ".join( [ f'"{c}"' for c in cols ] )
-		new_insert = ", ".join( [ f'"{c}"' for c in mapped_cols ] )
-		
-		conn.execute( "BEGIN" )
-		conn.execute( new_create_sql )
-		conn.execute(
-			f'INSERT INTO "{temp_table}" ({new_insert}) SELECT {old_select} FROM "{table_name}";'
-		)
-		
-		conn.execute( f'DROP TABLE "{table_name}";' )
-		conn.execute( f'ALTER TABLE "{temp_table}" RENAME TO "{table_name}";' )
-		
-		for idx in indexes:
-			idx_sql = idx[ 0 ]
-			if idx_sql:
-				idx_sql = idx_sql.replace( f'"{old_name}"', f'"{new_name}"' )
-				conn.execute( idx_sql )
-		
-		conn.commit( )
+		conn.execute( f'ALTER TABLE {quote_identifier( table_name )} '
+			f'RENAME COLUMN {quote_identifier( old_name )} TO {quote_identifier( new_name )}' )
 
 def create_index( table: str, column: str ) -> None:
 	"""Creates a safe SQLite index for a validated table and column.
@@ -2826,8 +2845,8 @@ def create_index( table: str, column: str ) -> None:
 		table: SQLite table name.
 		column: SQLite column name.
 	"""
-	if not table or not column:
-		return
+	throw_if( 'table', table )
+	throw_if( 'column', column )
 	
 	# ----------  Validate table exists
 	tables = list_tables( )
@@ -2845,7 +2864,7 @@ def create_index( table: str, column: str ) -> None:
 	safe_index_name = re.sub( r"[^0-9a-zA-Z_]+", "_", f"idx_{table}_{column}" )
 	
 	# ----------  Create index safely (quote identifiers)
-	sql = f'CREATE INDEX IF NOT EXISTS "{safe_index_name}" ON "{table}"("{column}");'
+	sql = f'CREATE INDEX "{safe_index_name}" ON {quote_identifier( table )}({quote_identifier( column )})'
 	
 	with create_connection( ) as conn:
 		conn.execute( sql )
@@ -3065,8 +3084,8 @@ def create_custom_table( table_name: str, columns: list ) -> None:
 		table_name: SQLite table name.
 		columns: columns value used by this workflow.
 	"""
-	if not table_name:
-		raise ValueError( "Table name required." )
+	throw_if( 'table_name', table_name )
+	throw_if( 'columns', columns )
 	
 	# ----------  Validate identifier
 	if not re.match( r"^[A-Za-z_][A-Za-z0-9_]*$", table_name ):
@@ -3079,6 +3098,10 @@ def create_custom_table( table_name: str, columns: list ) -> None:
 		if not re.match( r"^[A-Za-z_][A-Za-z0-9_]*$", col_name ):
 			raise ValueError( f"Invalid column name: {col_name}" )
 		
+		if col_type not in ( 'INTEGER', 'REAL', 'TEXT' ):
+			raise ValueError( 'Invalid column type.' )
+		if col[ 'auto_increment' ] and not (col[ 'primary_key' ] and col_type == 'INTEGER'):
+			raise ValueError( 'AUTOINCREMENT requires an INTEGER PRIMARY KEY.' )
 		definition = f'"{col_name}" {col_type}'
 		if col[ "primary_key" ]:
 			definition += " PRIMARY KEY"
@@ -3090,10 +3113,36 @@ def create_custom_table( table_name: str, columns: list ) -> None:
 		
 		col_defs.append( definition )
 	
-	sql = f'CREATE TABLE IF NOT EXISTS "{table_name}" ({", ".join( col_defs )});'
+	sql = f'CREATE TABLE "{table_name}" ({", ".join( col_defs )});'
 	with create_connection( ) as conn:
 		conn.execute( sql )
 		conn.commit( )
+
+def authorize_query( action: int, first: Optional[ str ], second: Optional[ str ], database: Optional[ str ], source: Optional[ str ] ) -> int:
+	"""Authorize SQLite console reads.
+
+	Purpose:
+		Limit the dedicated read-only connection to queries and metadata inspection.
+
+	Args:
+		action (int): SQLite authorization action.
+		first (Optional[str]): Object or pragma name.
+		second (Optional[str]): Column, function or pragma argument.
+		database (Optional[str]): Database name supplied by SQLite.
+		source (Optional[str]): Invoking view or trigger, if applicable.
+
+	Returns:
+		int: SQLite authorization decision for the requested operation.
+	"""
+	if action in ( sqlite3.SQLITE_SELECT, sqlite3.SQLITE_READ, sqlite3.SQLITE_RECURSIVE ):
+		return sqlite3.SQLITE_OK
+	if action == sqlite3.SQLITE_FUNCTION and second != 'load_extension':
+		return sqlite3.SQLITE_OK
+	if action == sqlite3.SQLITE_PRAGMA and first in ( 'table_info', 'table_xinfo', 'table_list',
+		'index_list', 'index_info', 'index_xinfo', 'foreign_key_list', 'database_list' ):
+		return sqlite3.SQLITE_OK
+	return sqlite3.SQLITE_DENY
+
 
 def is_safe_query( query: str ) -> bool:
 	"""Determines whether a SQL query is read-only and safe for the guarded SQL console.
@@ -3144,13 +3193,14 @@ def create_identifier( name: str ) -> str:
 		workflows.
 
 	Args:
-		name: Prompt caption or environment variable name.
+		name (str): Worksheet or header text used to derive the identifier.
 
 	Returns:
 		str: Text produced by the operation.
 	"""
-	if not name or not isinstance( name, str ):
-		raise ValueError( 'Invalid Identifier.' )
+	throw_if( 'name', name )
+	if not name.strip( ):
+		raise ValueError( 'Identifiers cannot be blank.' )
 	
 	safe = re.sub( r'[^0-9a-zA-Z_]', '_', name.strip( ) )
 	if not re.match( r'^[A-Za-z_]', safe ):
@@ -3171,27 +3221,27 @@ def get_indexes( table: str ):
 		table: SQLite table name.
 	"""
 	with create_connection( ) as conn:
-		rows = conn.execute( f'PRAGMA index_list("{table}");' ).fetchall( )
+		rows = conn.execute( 'SELECT * FROM pragma_index_list(?)', (table,) ).fetchall( )
 		return rows
 
 def add_column( table: str, column: str, col_type: str ):
-	"""Adds a sanitized column to a selected SQLite table with the requested SQLite type.
+	"""Add a typed column to a selected SQLite table.
 
 	Purpose:
-		Adds a sanitized column to a selected SQLite table with the requested SQLite type.
+		Keep the entered column name intact and restrict the type to the available options.
 
 	Args:
 		table: SQLite table name.
 		column: SQLite column name.
 		col_type: col type value used by this workflow.
 	"""
-	column = create_identifier( column )
-	col_type = col_type.upper( )
-	
+	throw_if( 'table', table )
+	throw_if( 'column', column )
+	throw_if( 'col_type', col_type )
+	if col_type not in ( 'INTEGER', 'REAL', 'TEXT' ):
+		raise ValueError( 'Invalid column type.' )
 	with create_connection( ) as conn:
-		conn.execute(
-			f'ALTER TABLE "{table}" ADD COLUMN "{column}" {col_type};' )
-		conn.commit( )
+		conn.execute( f'ALTER TABLE {quote_identifier( table )} ADD COLUMN {quote_identifier( column )} {col_type}' )
 
 def create_profile_table( table: str ):
 	"""Builds a profile DataFrame summarizing nulls, distinct values, and numeric ranges for a selected table.
@@ -3231,87 +3281,22 @@ def create_profile_table( table: str ):
 	return pd.DataFrame( profile_rows )
 
 def drop_column( table: str, column: str ):
-	"""Drops a column by rebuilding the SQLite table while preserving remaining columns, data, and usable indexes.
+	"""Drop a column with SQLite's native schema checks.
 
 	Purpose:
-		Drops a column by rebuilding the SQLite table while preserving remaining columns,
-		data, and usable indexes.
+		Reject operations that would invalidate constraints or dependent indexes.
 
 	Args:
-		table: SQLite table name.
-		column: SQLite column name.
+		table (str): Existing table.
+		column (str): Column to remove.
+
+	Returns:
+		None: Updates the database schema.
 	"""
-	if not table or not column:
-		raise ValueError( "Table and column required." )
-	
+	throw_if( 'table', table )
+	throw_if( 'column', column )
 	with create_connection( ) as conn:
-		schema = conn.execute( f'PRAGMA table_info("{table}");' ).fetchall( )
-		if not schema:
-			raise ValueError( "Table definition not found." )
-		
-		col_names = [ r[ 1 ] for r in schema ]
-		if column not in col_names:
-			raise ValueError( "Column not found." )
-		
-		remaining = [ r for r in schema if r[ 1 ] != column ]
-		if not remaining:
-			raise ValueError( "Cannot drop the only remaining column." )
-		
-		temp_table = f"{table}_rebuild_temp"
-		
-		pk_cols = [ r for r in remaining if int( r[ 5 ] or 0 ) > 0 ]
-		single_pk = len( pk_cols ) == 1
-		
-		new_defs: List[ str ] = [ ]
-		for row in remaining:
-			col_name = row[ 1 ]
-			col_type = row[ 2 ] or ''
-			not_null = int( row[ 3 ] or 0 )
-			default_value = row[ 4 ]
-			pk = int( row[ 5 ] or 0 )
-			
-			col_def = f'"{col_name}" {col_type}'.strip( )
-			
-			if not_null:
-				col_def += ' NOT NULL'
-			
-			if default_value is not None:
-				col_def += f' DEFAULT {default_value}'
-			
-			if single_pk and pk == 1:
-				col_def += ' PRIMARY KEY'
-			
-			new_defs.append( col_def )
-		
-		new_create_sql = f'CREATE TABLE "{temp_table}" ({", ".join( new_defs )});'
-		
-		conn.execute( "BEGIN" )
-		conn.execute( new_create_sql )
-		
-		remaining_cols = [ r[ 1 ] for r in remaining ]
-		col_list = ", ".join( [ f'"{c}"' for c in remaining_cols ] )
-		
-		conn.execute( f'INSERT INTO "{temp_table}" ({col_list}) '
-		              f'SELECT {col_list} FROM "{table}";' )
-		
-		indexes = conn.execute(
-			"""
-            SELECT sql
-            FROM sqlite_master
-            WHERE type ='index' AND tbl_name=? AND sql IS NOT NULL
-			""",
-			(table,)
-		).fetchall( )
-		
-		conn.execute( f'DROP TABLE "{table}";' )
-		conn.execute( f'ALTER TABLE "{temp_table}" RENAME TO "{table}";' )
-		
-		for idx in indexes:
-			idx_sql = idx[ 0 ]
-			if idx_sql and column not in idx_sql:
-				conn.execute( idx_sql )
-		
-		conn.commit( )
+		conn.execute( f'ALTER TABLE {quote_identifier( table )} DROP COLUMN {quote_identifier( column )}' )
 
 def reset_selection( ) -> None:
 	"""Clears the Prompt Engineering edit surface and selected prompt identifier in Streamlit session state.
@@ -6287,11 +6272,11 @@ elif mode == 'Data Management':
 		                  '🧮 Aggregate', '📈 Visualize', '⚙ Admin', '🧠 SQL' ] )
 		
 		tables = list_tables( )
+		user_tables = [ name for name in tables if name.casefold( ) not in MANAGED_TABLES ]
+		if st.session_state.get( 'dm_notice' ):
+			st.success( st.session_state.pop( 'dm_notice' ) )
 		if not tables:
 			st.info( 'No tables available.' )
-		else:
-			table = st.selectbox( 'Table', tables )
-			df_full = read_table( table )
 		
 		# ----------------------------------------------------------------------
 		# IMPORT TAB
@@ -6301,55 +6286,9 @@ elif mode == 'Data Management':
 			uploaded_file = st.file_uploader( 'Upload Excel File', type=[ 'xlsx' ] )
 			overwrite = st.checkbox( 'Overwrite existing tables', value=True )
 			
-			if uploaded_file:
-				try:
-					sheets = pd.read_excel( uploaded_file, sheet_name=None )
-					with create_connection( ) as conn:
-						conn.execute( 'BEGIN' )
-						for sheet_name, df in sheets.items( ):
-							table_name = create_identifier( sheet_name )
-							if overwrite:
-								conn.execute( f'DROP TABLE IF EXISTS "{table_name}"' )
-							
-							columns = [ ]
-							df.columns = [ create_identifier( c ) for c in df.columns ]
-							for col in df.columns:
-								sql_type = get_sqlite_type( df[ col ].dtype )
-								columns.append( f'"{col}" {sql_type}' )
-							
-							create_stmt = (f'CREATE TABLE "{table_name}" '
-							               f'({", ".join( columns )});')
-							
-							conn.execute( create_stmt )
-							
-							placeholders = ", ".join( [ "?" ] * len( df.columns ) )
-							insert_stmt = (f'INSERT INTO "{table_name}" '
-							               f'VALUES ({placeholders});')
-							
-							conn.executemany( insert_stmt,
-								df.where( pd.notnull( df ), None ).values.tolist( ) )
-						
-						conn.commit( )
-					
-					st.success( 'Import completed successfully (transaction committed).' )
-					st.rerun( )
-				
-				except Exception as e:
-					exception = Error( e )
-					exception.module = 'app'
-					exception.cause = 'Streamlit UI'
-					exception.method = 'streamlit_ui_block() -> None'
-					Logger( ).write( exception )
-					try:
-						conn.rollback( )
-					except Exception as e:
-						exception = Error( e )
-						exception.module = 'app'
-						exception.cause = 'Streamlit UI'
-						exception.method = 'streamlit_ui_block() -> None'
-						Logger( ).write( exception )
-						pass
-					st.error( f'Import failed — transaction rolled back.\n\n{e}' )
+			if st.button( 'Import', key='dm_import', disabled=uploaded_file is None ):
+				with database_operation( 'Import completed successfully.' ):
+					import_workbook( uploaded_file.getvalue( ), overwrite )
 			
 			st.markdown( cfg.BLUE_DIVIDER, unsafe_allow_html=True )
 			st.markdown( '#### AI Asset Registration' )
@@ -6365,6 +6304,7 @@ elif mode == 'Data Management':
 							f'updated: {doc_result[ "updated" ]}, '
 							f'chunks inserted: {chunk_result[ "inserted" ]}, '
 							f'embeddings inserted: {embed_result[ "inserted" ]}')
+					st.session_state.dm_asset_counts = get_ai_asset_counts( )
 					st.success( st.session_state[ 'dm_asset_sync_status' ] )
 			
 			with asset_c2:
@@ -6378,6 +6318,7 @@ elif mode == 'Data Management':
 						st.session_state[ 'dm_asset_sync_status' ] = (
 								f'Images inserted: {image_result[ "inserted" ]}, '
 								f'updated: {image_result[ "updated" ]}')
+						st.session_state.dm_asset_counts = get_ai_asset_counts( )
 						st.success( st.session_state[ 'dm_asset_sync_status' ] )
 					else:
 						st.info( 'Upload one or more images first.' )
@@ -6389,11 +6330,12 @@ elif mode == 'Data Management':
 		# BROWSE TAB
 		# ----------------------------------------------------------------------
 		with tabs[ 1 ]:
-			tables = list_tables( )
+
 			if tables:
 				table = st.selectbox( 'Table', tables, key='table_name' )
-				df = read_table( table )
-				st.dataframe( df, use_container_width=True )
+				df_browse = read_table( table )
+				table_frames = { table: df_browse }
+				st.dataframe( df_browse, width='stretch' )
 			else:
 				st.info( 'No tables available.' )
 		
@@ -6401,90 +6343,126 @@ elif mode == 'Data Management':
 		# CRUD TAB
 		# ----------------------------------------------------------------------
 		with tabs[ 2 ]:
-			tables = list_tables( )
+
 			if not tables:
 				st.info( 'No tables available.' )
 			else:
 				table = st.selectbox( 'Select Table', tables, key='crud_table' )
-				df = read_table( table )
 				schema = create_schema( table )
-				
-				type_map = { col[ 1 ]: col[ 2 ].upper( ) for col in schema if col[ 1 ] != 'rowid' }
-				
+				target = quote_identifier( table )
+				identifier = row_identifier( table )
+				keys = [ col[ 1 ] for col in schema if col[ 5 ] ]
+				auto_key = next( (col[ 1 ] for col in schema if identifier and len( keys ) == 1
+					and col[ 5 ] and col[ 2 ].upper( ) == 'INTEGER'), None )
+
+				def row_fields( record: Optional[ Dict[ str, Any ] ] = None ) -> Dict[ str, Any ]:
+					"""Render typed fields for the selected table.
+
+					Purpose:
+						Leave omitted insert values to SQLite and collect only changed update fields.
+
+					Args:
+						record (Optional[Dict[str, Any]]): Current row, or None for insertion.
+
+					Returns:
+						Dict[str, Any]: Writable values keyed by column name.
+					"""
+					values = { }
+					for _, column, dtype, required, default, primary in schema:
+						if column == auto_key or (record is not None and primary):
+							continue
+						original = record[ column ] if record is not None else None
+						key = f'ins_{table}_{column}' if record is None else f'upd_{table}_{rowid}_{column}'
+						kind = dtype.upper( )
+						if isinstance( original, bytes ) or kind == 'BLOB':
+							if record is not None:
+								st.caption( f'{column} · Binary data preserved' )
+							continue
+						if isinstance( original, int ) and abs( original ) >= 2 ** 53:
+							st.caption( f'{column} · {original} (preserved at full precision)' )
+							continue
+						if isinstance( original, str ) or (original is None and kind not in
+							( 'INTEGER', 'INT', 'REAL', 'FLOAT', 'DOUBLE', 'BOOL', 'BOOLEAN' ) ):
+							value = st.text_input( column, value=original, key=key )
+						elif kind in ( 'BOOL', 'BOOLEAN' ) and original in ( None, 0, 1 ):
+							value = st.selectbox( column, [ False, True ], index=original, key=key )
+						elif isinstance( original, int ) or (kind in ( 'INT', 'INTEGER' ) and original is None):
+							value = st.number_input( column, value=original, step=1, key=key )
+						else:
+							value = st.number_input( column, value=original, format='%.6f', key=key )
+						if value != original:
+							values[ column ] = value
+					return values
+
 				st.subheader( 'Insert Row' )
-				insert_data = { }
-				for column, col_type in type_map.items( ):
-					if 'INT' in col_type:
-						insert_data[ column ] = st.number_input( column, step=1,
-							key=f'ins_{column}' )
-					elif 'REAL' in col_type:
-						insert_data[ column ] = st.number_input( column, format='%.6f',
-							key=f'ins_{column}' )
-					elif 'BOOL' in col_type:
-						insert_data[ column ] = 1 if st.checkbox( column,
-							key=f'ins_{column}' ) else 0
-					else:
-						insert_data[ column ] = st.text_input( column, key=f'ins_{column}' )
-				
+				insert_values = row_fields( )
 				if st.button( 'Insert Row' ):
-					cols = list( insert_data.keys( ) )
-					placeholders = ', '.join( [ '?' ] * len( cols ) )
-					stmt = f'INSERT INTO "{table}" ({", ".join( cols )}) VALUES ({placeholders});'
-					
+					with database_operation( 'Row inserted.' ):
+						missing = [ col[ 1 ] for col in schema if (col[ 3 ] or col[ 5 ] )
+							and col[ 4 ] is None and col[ 1 ] != auto_key and col[ 1 ] not in insert_values ]
+						if missing:
+							raise ValueError( 'Required fields: ' + ', '.join( missing ) )
+						stmt = f'INSERT INTO {target} DEFAULT VALUES'
+						if insert_values:
+							names = ', '.join( quote_identifier( name ) for name in insert_values )
+							markers = ', '.join( '?' for name in insert_values )
+							stmt = f'INSERT INTO {target} ({names}) VALUES ({markers})'
+						with create_connection( ) as conn:
+							conn.execute( 'PRAGMA foreign_keys = ON' )
+							if conn.execute( stmt, list( insert_values.values( ) ) ).rowcount != 1:
+								raise ValueError( 'No row was inserted.' )
+
+				if not identifier:
+					st.info( 'Row ID operations require an accessible SQLite rowid.' )
+				else:
+					st.subheader( 'Update Row' )
+					rowid = st.number_input( 'Row ID', value=1, step=1, key=f'update_id_{table}' )
 					with create_connection( ) as conn:
-						conn.execute( stmt, list( insert_data.values( ) ) )
-						conn.commit( )
-					
-					st.success( 'Row inserted.' )
-					st.rerun( )
-				
-				st.subheader( 'Update Row' )
-				rowid = st.number_input( 'Row ID', min_value=1, step=1 )
-				update_data = { }
-				for column, col_type in type_map.items( ):
-					if 'INT' in col_type:
-						val = st.number_input( column, step=1, key=f'upd_{column}' )
-						update_data[ column ] = val
-					elif 'REAL' in col_type:
-						val = st.number_input( column, format='%.6f', key=f'upd_{column}' )
-						update_data[ column ] = val
-					elif 'BOOL' in col_type:
-						val = 1 if st.checkbox( column, key=f'upd_{column}' ) else 0
-						update_data[ column ] = val
-					else:
-						val = st.text_input( column, key=f'upd_{column}' )
-						update_data[ column ] = val
-				
-				if st.button( 'Update Row' ):
-					set_clause = ', '.join( [ f'{c}=?' for c in update_data ] )
-					stmt = f'UPDATE {table} SET {set_clause} WHERE rowid=?;'
-					
-					with create_connection( ) as conn:
-						conn.execute( stmt, list( update_data.values( ) ) + [ rowid ] )
-						conn.commit( )
-					
-					st.success( 'Row updated.' )
-					st.rerun( )
-				
-				st.subheader( 'Delete Row' )
-				delete_id = st.number_input( 'Row ID to Delete', min_value=1, step=1 )
-				if st.button( 'Delete Row' ):
-					with create_connection( ) as conn:
-						conn.execute( f'DELETE FROM {table} WHERE rowid=?;', (delete_id,) )
-						conn.commit( )
-					
-					st.success( 'Row deleted.' )
-					st.rerun( )
+						conn.row_factory = sqlite3.Row
+						current = conn.execute( f'SELECT * FROM {target} WHERE {identifier}=?', (rowid,) ).fetchone( )
+					if current is None:
+						st.info( 'No record matches this Row ID.' )
+					record = dict( current ) if current is not None else None
+					snapshot = (table, rowid, record)
+					if st.session_state.get( 'dm_row_snapshot' ) != snapshot:
+						for col in schema:
+							st.session_state.pop( f'upd_{table}_{rowid}_{col[ 1 ]}', None )
+						st.session_state.dm_row_snapshot = snapshot
+					changes = row_fields( record ) if record is not None else { }
+					if st.button( 'Update Row', disabled=not changes ):
+						with database_operation( 'Row updated.' ):
+							assignments = ', '.join( f'{quote_identifier( name )}=?' for name in changes )
+							stmt = f'UPDATE {target} SET {assignments} WHERE {identifier}=?'
+							with create_connection( ) as conn:
+								conn.execute( 'PRAGMA foreign_keys = ON' )
+								if conn.execute( stmt, [ *changes.values( ), rowid ] ).rowcount != 1:
+									raise ValueError( 'The selected row no longer exists.' )
+
+					st.subheader( 'Delete Row' )
+					delete_id = st.number_input( 'Row ID to Delete', value=1, step=1, key=f'delete_id_{table}' )
+					if st.button( 'Delete Row' ):
+						with database_operation( 'Row deleted.' ):
+							with create_connection( ) as conn:
+								conn.execute( 'PRAGMA foreign_keys = ON' )
+								stmt = f'DELETE FROM {target} WHERE {identifier}=?'
+								if conn.execute( stmt, (delete_id,) ).rowcount != 1:
+									raise ValueError( 'No record matches this Row ID.' )
 		
 		# ----------------------------------------------------------------------
 		# EXPLORE TAB
 		# ----------------------------------------------------------------------
 		with tabs[ 3 ]:
-			tables = list_tables( )
+
 			if tables:
 				table = st.selectbox( 'Table', tables, key='explore_table' )
 				page_size = st.slider( 'Rows per page', 10, 500, 50 )
-				page = st.number_input( 'Page', min_value=1, step=1 )
+				with create_connection( ) as conn:
+					count = conn.execute( f'SELECT COUNT(*) FROM {quote_identifier( table )}' ).fetchone( )[ 0 ]
+				pages = max( 1, (count + page_size - 1) // page_size )
+				page_key = f'page_{table}_{page_size}'
+				if st.session_state.get( page_key, 1 ) > pages:
+					st.session_state[ page_key ] = pages
+				page = st.number_input( 'Page', min_value=1, max_value=pages, step=1, key=page_key )
 				offset = (page - 1) * page_size
 				df_page = read_table( table, page_size, offset )
 				st.dataframe( df_page, use_container_width=True )
@@ -6493,56 +6471,73 @@ elif mode == 'Data Management':
 		# FILTER TAB
 		# ----------------------------------------------------------------------
 		with tabs[ 4 ]:
-			tables = list_tables( )
+
 			if tables:
 				table = st.selectbox( 'Table', tables, key='filter_table' )
-				df = read_table( table )
-				column = st.selectbox( 'Column', df.columns )
+				if table not in table_frames:
+					table_frames[ table ] = read_table( table )
+				df_filter = table_frames[ table ]
+				column = st.selectbox( 'Column', df_filter.columns, key='filter_column' )
 				value = st.text_input( 'Contains' )
 				if value:
-					df = df[ df[ column ].astype( str ).str.contains( value ) ]
-				st.dataframe( df, use_container_width=True )
+					mask = df_filter[ column ].astype( 'string' ).str.contains( value, regex=False, na=False )
+					df_filter = df_filter.loc[ mask ]
+				st.dataframe( df_filter, width='stretch' )
 		
 		# ----------------------------------------------------------------------
 		# AGGREGATE TAB
 		# ----------------------------------------------------------------------
 		with tabs[ 5 ]:
-			tables = list_tables( )
+
 			if tables:
 				table = st.selectbox( 'Table', tables, key='agg_table' )
-				df = read_table( table )
-				numeric_cols = df.select_dtypes( include=[ 'number' ] ).columns.tolist( )
+				if table not in table_frames:
+					table_frames[ table ] = read_table( table )
+				df_agg = table_frames[ table ]
+				identity = { col[ 1 ] for col in create_schema( table ) if col[ 5 ] }
+				identity.add( row_identifier( table ) )
+				numeric_cols = [ name for name in df_agg.select_dtypes( include=[ 'number' ] )
+					if name not in identity and df_agg[ name ].notna( ).any( ) ]
 				if numeric_cols:
-					col = st.selectbox( 'Column', numeric_cols )
+					col = st.selectbox( 'Column', numeric_cols, key='agg_column' )
 					agg = st.selectbox( 'Function', [ 'SUM', 'AVG', 'COUNT' ] )
 					if agg == 'SUM':
-						st.metric( 'Result', df[ col ].sum( ) )
+						st.metric( 'Result', df_agg[ col ].sum( ) )
 					elif agg == 'AVG':
-						st.metric( 'Result', df[ col ].mean( ) )
+						st.metric( 'Result', df_agg[ col ].mean( ) )
 					elif agg == 'COUNT':
-						st.metric( 'Result', df[ col ].count( ) )
+						st.metric( 'Result', df_agg[ col ].count( ) )
+				else:
+					st.info( 'No numeric values are available for this table.' )
 		
 		# ----------------------------------------------------------------------
 		# VISUALIZE TAB
 		# ----------------------------------------------------------------------
 		with tabs[ 6 ]:
-			tables = list_tables( )
+
 			if tables:
 				table = st.selectbox( 'Table', tables, key='viz_table' )
-				df = read_table( table )
-				numeric_cols = df.select_dtypes( include=[ 'number' ] ).columns.tolist( )
+				if table not in table_frames:
+					table_frames[ table ] = read_table( table )
+				df_viz = table_frames[ table ]
+				identity = { col[ 1 ] for col in create_schema( table ) if col[ 5 ] }
+				identity.add( row_identifier( table ) )
+				numeric_cols = [ name for name in df_viz.select_dtypes( include=[ 'number' ] )
+					if name not in identity and df_viz[ name ].notna( ).any( ) ]
 				if numeric_cols:
 					col = st.selectbox( 'Column', numeric_cols, key='viz_column' )
-					fig = px.histogram( df, x=col )
+					fig = px.histogram( df_viz, x=col )
 					st.plotly_chart( fig, use_container_width=True )
+				else:
+					st.info( 'No numeric values are available for this table.' )
 		
 		# ----------------------------------------------------------------------
 		# ADMIN TAB
 		# ----------------------------------------------------------------------
 		with tabs[ 7 ]:
-			tables = list_tables( )
+
 			if tables:
-				table = st.selectbox( 'Table', tables, key='admin_table' )
+				admin_table = st.selectbox( 'Table', tables, key='admin_table' )
 			
 			st.divider( )
 			
@@ -6560,7 +6555,7 @@ elif mode == 'Data Management':
 					doc_result = register_session_documents( )
 					chunk_result = register_session_chunks( )
 					embed_result = register_session_embeddings( )
-					
+					st.session_state.dm_asset_counts = get_ai_asset_counts( )
 					st.success(
 						f'Documents inserted: {doc_result[ "inserted" ]}, '
 						f'updated: {doc_result[ "updated" ]}, '
@@ -6592,7 +6587,7 @@ elif mode == 'Data Management':
 			st.markdown( cfg.BLUE_DIVIDER, unsafe_allow_html=True )
 			
 			st.subheader( 'Data Profiling' )
-			tables = list_tables( )
+
 			if tables:
 				table = st.selectbox( 'Select Table', tables, key='profile_table' )
 				if st.button( 'Generate Profile' ):
@@ -6601,47 +6596,34 @@ elif mode == 'Data Management':
 			
 			st.subheader( 'Drop Table' )
 			
-			tables = list_tables( )
-			if tables:
-				table = st.selectbox( 'Select Table to Drop', tables, key='admin_drop_table' )
-				
-				if 'dm_confirm_drop' not in st.session_state:
-					st.session_state.dm_confirm_drop = False
-				
+
+			if user_tables:
+				table = st.selectbox( 'Select Table to Drop', user_tables, key='admin_drop_table' )
+				if st.session_state.get( 'dm_confirm_drop' ) != table:
+					st.session_state.dm_confirm_drop = None
 				if st.button( 'Drop Table', key='admin_drop_button' ):
-					st.session_state.dm_confirm_drop = True
-				
-				if st.session_state.dm_confirm_drop:
+					st.session_state.dm_confirm_drop = table
+
+				if st.session_state.dm_confirm_drop == table:
 					st.warning( f'You are about to permanently delete table {table}. '
-					            'This action cannot be undone.' )
-					
+						'This action cannot be undone.' )
 					col1, col2 = st.columns( 2 )
-					
 					if col1.button( 'Confirm Drop', key='admin_confirm_drop' ):
-						try:
+						st.session_state.dm_confirm_drop = None
+						with database_operation( f'Table {table} dropped successfully.' ):
 							drop_table( table )
-							st.success( f'Table {table} dropped successfully.' )
-						except Exception as e:
-							exception = Error( e )
-							exception.module = 'app'
-							exception.cause = 'Streamlit UI'
-							exception.method = 'streamlit_ui_block() -> None'
-							Logger( ).write( exception )
-							st.error( f'Drop failed: {e}' )
-						
-						st.session_state.dm_confirm_drop = False
-						st.rerun( )
-					
 					if col2.button( 'Cancel', key='admin_cancel_drop' ):
-						st.session_state.dm_confirm_drop = False
+						st.session_state.dm_confirm_drop = None
 						st.rerun( )
-				
-				df = read_table( table )
-				col = st.selectbox( 'Create Index On', df.columns )
-				
+			else:
+				st.info( 'No user tables are available to drop.' )
+
+			if tables:
+				index_columns = [ col[ 1 ] for col in create_schema( admin_table ) ]
+				col = st.selectbox( 'Create Index On', index_columns, key=f'index_column_{admin_table}' )
 				if st.button( 'Create Index' ):
-					create_index( table, col )
-					st.success( 'Index created.' )
+					with database_operation( 'Index created.' ):
+						create_index( admin_table, col )
 			
 			st.divider( )
 			
@@ -6669,22 +6651,13 @@ elif mode == 'Data Management':
 				} )
 			
 			if st.button( 'Create Table' ):
-				try:
+				with database_operation( 'Table created successfully.' ):
 					create_custom_table( new_table_name, columns )
-					st.success( 'Table created successfully.' )
-					st.rerun( )
-				except Exception as e:
-					exception = Error( e )
-					exception.module = 'app'
-					exception.cause = 'Streamlit UI'
-					exception.method = 'streamlit_ui_block() -> None'
-					Logger( ).write( exception )
-					st.error( f'Error: {e}' )
 			
 			st.divider( )
 			st.subheader( 'Schema Viewer' )
 			
-			tables = list_tables( )
+
 			if tables:
 				table = st.selectbox( 'Select Table', tables, key='schema_view_table' )
 				schema = create_schema( table )
@@ -6694,7 +6667,7 @@ elif mode == 'Data Management':
 				st.markdown( '### Columns' )
 				st.dataframe( schema_df, use_container_width=True )
 				with create_connection( ) as conn:
-					count = conn.execute( f'SELECT COUNT(*) FROM "{table}"' ).fetchone( )[ 0 ]
+					count = conn.execute( f'SELECT COUNT(*) FROM {quote_identifier( table )}' ).fetchone( )[ 0 ]
 				
 				st.metric( 'Row Count', f'{count:,}' )
 				indexes = get_indexes( table )
@@ -6708,9 +6681,9 @@ elif mode == 'Data Management':
 			
 			st.divider( )
 			st.subheader( 'ALTER TABLE Operations' )
-			tables = list_tables( )
-			if tables:
-				table = st.selectbox( 'Select Table', tables, key='alter_table_select' )
+
+			if user_tables:
+				table = st.selectbox( 'Select Table', user_tables, key='alter_table_select' )
 				operation = st.selectbox( 'Operation',
 					[ 'Add Column', 'Rename Column', 'Rename Table', 'Drop Column' ] )
 				
@@ -6719,9 +6692,8 @@ elif mode == 'Data Management':
 					col_type = st.selectbox( 'Column Type', [ 'INTEGER', 'REAL', 'TEXT' ] )
 					
 					if st.button( 'Add Column' ):
-						add_column( table, new_col, col_type )
-						st.success( 'Column added.' )
-						st.rerun( )
+						with database_operation( 'Column added.' ):
+							add_column( table, new_col, col_type )
 				
 				elif operation == 'Rename Column':
 					schema = create_schema( table )
@@ -6730,27 +6702,39 @@ elif mode == 'Data Management':
 					new_col = st.text_input( 'New Column Name' )
 					
 					if st.button( 'Rename Column' ):
-						rename_column( table, old_col, new_col )
-						st.success( 'Column renamed.' )
-						st.rerun( )
+						with database_operation( 'Column renamed.' ):
+							rename_column( table, old_col, new_col )
 				
 				elif operation == 'Rename Table':
 					new_name = st.text_input( 'New Table Name' )
 					
 					if st.button( 'Rename Table' ):
-						rename_table( table, new_name )
-						st.success( 'Table renamed.' )
-						st.rerun( )
+						with database_operation( 'Table renamed.' ):
+							rename_table( table, new_name )
 				
 				elif operation == 'Drop Column':
 					schema = create_schema( table )
 					col_names = [ col[ 1 ] for col in schema ]
 					drop_col = st.selectbox( 'Column to Drop', col_names )
 					
+					pending = (table, drop_col)
+					if st.session_state.get( 'dm_drop_column' ) != pending:
+						st.session_state.dm_drop_column = None
 					if st.button( 'Drop Column' ):
-						drop_column( table, drop_col )
-						st.success( 'Column dropped.' )
-						st.rerun( )
+						st.session_state.dm_drop_column = pending
+					if st.session_state.dm_drop_column == pending:
+						st.warning( f'Permanently remove {drop_col} from {table}?' )
+						if st.button( 'Confirm Drop Column' ):
+							st.session_state.dm_drop_column = None
+							with database_operation( 'Column dropped.' ):
+								drop_column( table, drop_col )
+						if st.button( 'Cancel', key='cancel_drop_column' ):
+							st.session_state.dm_drop_column = None
+							st.rerun( )
+				if operation != 'Drop Column':
+					st.session_state.dm_drop_column = None
+			else:
+				st.info( 'No user tables are available to alter.' )
 		
 		# ----------------------------------------------------------------------
 		# SQL TAB
@@ -6764,13 +6748,16 @@ elif mode == 'Data Management':
 				else:
 					try:
 						start_time = time.perf_counter( )
-						with create_connection( ) as conn:
-							result = pd.read_sql_query( query, conn )
+						uri = Path( cfg.DB_PATH ).resolve( ).as_uri( ) + '?mode=ro'
+						with closing( sqlite3.connect( uri, uri=True ) ) as conn:
+							conn.execute( 'PRAGMA query_only = ON' )
+							conn.set_authorizer( authorize_query )
+							df_result = pd.read_sql_query( query, conn )
 						
 						end_time = time.perf_counter( )
 						elapsed = end_time - start_time
-						st.dataframe( result, use_container_width=True )
-						row_count = len( result )
+						st.dataframe( df_result, use_container_width=True )
+						row_count = len( df_result )
 						col1, col2 = st.columns( 2 )
 						col1.metric( 'Rows Returned', f'{row_count:,}' )
 						col2.metric( 'Execution Time (seconds)', f'{elapsed:.6f}' )
@@ -6778,10 +6765,10 @@ elif mode == 'Data Management':
 						if elapsed > 2.0:
 							st.warning( 'Slow query detected (> 2 seconds). Consider indexing.' )
 						
-						if not result.empty:
-							csv = result.to_csv( index=False ).encode( 'utf-8' )
+						if not df_result.empty:
+							csv = df_result.to_csv( index=False ).encode( 'utf-8' )
 							st.download_button( 'Download CSV', csv, 'query_results.csv',
-								'text/csv' )
+								'text/csv', on_click='ignore' )
 					
 					except Exception as e:
 						exception = Error( e )
