@@ -56,9 +56,6 @@ The project model repository remains available here:
 
 [![](https://huggingface.co/datasets/huggingface/badges/resolve/main/model-on-hf-sm.svg)](https://huggingface.co/leeroy-jankins/bro)
 
-> **Modality boundary:** Gemma 3 4B IT accepts text and image input and produces text output. Bro
-> therefore exposes image understanding and OCR-style Image-to-Text functionality, but does not
-> advertise native transcription, text-to-speech, or image generation for this model.
 
 ## ✨ Key Features
 
@@ -85,8 +82,7 @@ The project model repository remains available here:
 
 ## 🧭 Application Modes
 
-Bro exposes six functional modes. `Image to Text` is appended to the configured mode list by
-`app.py` when it is not already present in `cfg.MODES`.
+- Bro exposes six functional modes. 
 
 | Mode | Purpose | Major Controls / Outputs |
 | --- | --- | --- |
