@@ -81,12 +81,9 @@ def resolve_mmproj_path( ) -> Path | None:
 	Returns:
 		Path | None: Existing configured multimodal projector path when available.
 	"""
-	configured = str(
-		getattr( cfg, 'MMPROJ_PATH', '' ) or
-		getattr( cfg, 'MM_PROJ_PATH', '' ) or
-		os.environ.get( 'BRO_MMPROJ_PATH', '' ) or
-		os.environ.get( 'GEMMA_MMPROJ_PATH', '' )
-	).strip( )
+	configured = str( getattr( cfg, 'MMPROJ_PATH', '' ) or getattr(
+		cfg, 'MM_PROJ_PATH', '' ) or os.environ.get(
+		'BRO_MMPROJ_PATH', '' ) or os.environ.get( 'GEMMA_MMPROJ_PATH', '' ) ).strip( )
 	if not configured:
 		return None
 	configured_path = Path( configured )
@@ -3001,7 +2998,8 @@ def convert_dataframe( table_name: str, df: pd.DataFrame ):
 		conn.commit( )
 
 def insert_data( table_name: str, df: pd.DataFrame ):
-	"""Inserts DataFrame rows into a SQLite table after normalizing column names for SQLite compatibility.
+	"""Inserts DataFrame rows into a SQLite table after normalizing column
+	 names for SQLite compatibility.
 
 	Purpose:
 		Inserts DataFrame rows into a SQLite table after normalizing column names for SQLite
@@ -3013,7 +3011,6 @@ def insert_data( table_name: str, df: pd.DataFrame ):
 	"""
 	df = df.copy( )
 	df.columns = [ c.replace( ' ', '_' ) for c in df.columns ]
-	
 	placeholders = ', '.join( [ '?' ] * len( df.columns ) )
 	stmt = f'INSERT INTO {table_name} VALUES ({placeholders});'
 	
