@@ -5136,29 +5136,30 @@ if mode == 'Text Generation':
 				with inf_c2:
 					st.slider( label='Top-P', min_value=0.0, max_value=1.0, step=0.01,
 						key='top_percent', help=cfg.TOP_P )
+				with inf_c3:
 					st.slider( label='Min-P', min_value=0.0, max_value=1.0, step=0.01,
 						key='min_p', help='Minimum probability relative to the most likely token. Zero disables Min-P.' )
-				with inf_c3:
+				with inf_c4:
 					st.slider( label='Top-K', min_value=0, max_value=128, step=1,
 						key='top_k', help='Keep up to this many likely tokens. Zero disables Top-K filtering.' )
-				with inf_c4:
+				with inf_c5:
 					st.slider( label='Repeat Penalty', min_value=0.05, max_value=2.0, step=0.05,
 						key='repeat_penalty', help='Values above 1.0 discourage repetition. 1.0 is neutral.' )
-				with inf_c5:
+				inf_c6, inf_c7, inf_c8, inf_c9, inf_c10 = st.columns(
+					[ 0.2, 0.2, 0.2, 0.2, 0.2 ], border=True, gap='medium' )
+				with inf_c6:
 					st.slider( label='Repeat Window', min_value=0, max_value=1024, step=16,
 						key='repeat_window', help='Number of recent tokens checked for repetition.' )
-				inf_c6, inf_c7, inf_c8, inf_c9 = st.columns(
-					[ 0.25, 0.25, 0.25, 0.25 ], border=True, gap='medium' )
-				with inf_c6:
+				with inf_c7:
 					st.slider( label='Presence Penalty', min_value=0.0, max_value=2.0, step=0.05,
 						key='presense_penalty', help=cfg.PRESENCE_PENALTY )
-				with inf_c7:
+				with inf_c8:
 					st.slider( label='Frequency Penalty', min_value=0.0, max_value=2.0, step=0.05,
 						key='frequency_penalty', help=cfg.FREQUENCY_PENALTY )
-				with inf_c8:
+				with inf_c9:
 					st.slider( label='Random Seed', min_value=0, max_value=4096, step=1,
 						key='random_seed', help=cfg.SEED )
-				with inf_c9:
+				with inf_c10:
 					st.slider( label='Max Tokens', min_value=0, max_value=8192, step=128,
 						key='max_tokens', help='Reserve this many response tokens. Zero selects 1,024.' )
 				if st.button( label='Reset', key='probability_controls_reset', width='stretch', icon='🔄' ):
@@ -5303,28 +5304,29 @@ elif mode == 'Image to Text':
 				with inf_c2:
 					st.slider( label='Top-P', min_value=0.0, max_value=1.0, step=0.01,
 						key='top_percent', help=cfg.TOP_P )
+				with inf_c3:
 					st.slider( label='Min-P', min_value=0.0, max_value=1.0, step=0.01,
 						key='min_p', help='Minimum probability relative to the most likely token. Zero disables Min-P.' )
-				with inf_c3:
-					st.slider( label='Top-K', min_value=0, max_value=128, step=1, key='top_k', help='Keep up to this many likely tokens. Zero disables Top-K filtering.' )
 				with inf_c4:
+					st.slider( label='Top-K', min_value=0, max_value=128, step=1, key='top_k', help='Keep up to this many likely tokens. Zero disables Top-K filtering.' )
+				with inf_c5:
 					st.slider( label='Repeat Penalty', min_value=0.05, max_value=2.0, step=0.05,
 						key='repeat_penalty', help='Values above 1.0 discourage repetition. 1.0 is neutral.' )
-				with inf_c5:
+				inf_c6, inf_c7, inf_c8, inf_c9, inf_c10 = st.columns(
+					[ 0.2, 0.2, 0.2, 0.2, 0.2 ], border=True, gap='medium' )
+				with inf_c6:
 					st.slider( label='Repeat Window', min_value=0, max_value=1024, step=16,
 						key='repeat_window', help='Number of recent tokens checked for repetition.' )
-				inf_c6, inf_c7, inf_c8, inf_c9 = st.columns(
-					[ 0.25, 0.25, 0.25, 0.25 ], border=True, gap='medium' )
-				with inf_c6:
+				with inf_c7:
 					st.slider( label='Presence Penalty', min_value=0.0, max_value=2.0, step=0.05,
 						key='presense_penalty', help=cfg.PRESENCE_PENALTY )
-				with inf_c7:
+				with inf_c8:
 					st.slider( label='Frequency Penalty', min_value=0.0, max_value=2.0, step=0.05,
 						key='frequency_penalty', help=cfg.FREQUENCY_PENALTY )
-				with inf_c8:
+				with inf_c9:
 					st.slider( label='Random Seed', min_value=0, max_value=4096, step=1,
 						key='random_seed', help=cfg.SEED )
-				with inf_c9:
+				with inf_c10:
 					st.slider( label='Max Tokens', min_value=0, max_value=8192, step=128,
 						key='max_tokens', help='Reserve this many response tokens. Zero selects 1,024.' )
 				if st.button( label='Reset', key='vision_inference_reset', width='stretch', icon='🔄' ):
@@ -5593,28 +5595,29 @@ elif mode == 'Document Q&A':
 				with inf_c2:
 					st.slider( label='Top-P', min_value=0.0, max_value=1.0, step=0.01,
 						key='top_percent', help=cfg.TOP_P )
+				with inf_c3:
 					st.slider( label='Min-P', min_value=0.0, max_value=1.0, step=0.01,
 						key='min_p', help='Minimum probability relative to the most likely token. Zero disables Min-P.' )
-				with inf_c3:
-					st.slider( label='Top-K', min_value=0, max_value=128, step=1, key='top_k', help='Keep up to this many likely tokens. Zero disables Top-K filtering.' )
 				with inf_c4:
+					st.slider( label='Top-K', min_value=0, max_value=128, step=1, key='top_k', help='Keep up to this many likely tokens. Zero disables Top-K filtering.' )
+				with inf_c5:
 					st.slider( label='Repeat Penalty', min_value=0.05, max_value=2.0, step=0.05,
 						key='repeat_penalty', help='Values above 1.0 discourage repetition. 1.0 is neutral.' )
-				with inf_c5:
+				inf_c6, inf_c7, inf_c8, inf_c9, inf_c10 = st.columns(
+					[ 0.2, 0.2, 0.2, 0.2, 0.2 ], border=True, gap='medium' )
+				with inf_c6:
 					st.slider( label='Repeat Window', min_value=0, max_value=1024, step=16,
 						key='repeat_window', help='Number of recent tokens checked for repetition.' )
-				inf_c6, inf_c7, inf_c8, inf_c9 = st.columns(
-					[ 0.25, 0.25, 0.25, 0.25 ], border=True, gap='medium' )
-				with inf_c6:
+				with inf_c7:
 					st.slider( label='Presence Penalty', min_value=0.0, max_value=2.0, step=0.05,
 						key='presense_penalty', help=cfg.PRESENCE_PENALTY )
-				with inf_c7:
+				with inf_c8:
 					st.slider( label='Frequency Penalty', min_value=0.0, max_value=2.0, step=0.05,
 						key='frequency_penalty', help=cfg.FREQUENCY_PENALTY )
-				with inf_c8:
+				with inf_c9:
 					st.slider( label='Random Seed', min_value=0, max_value=4096, step=1,
 						key='random_seed', help=cfg.SEED )
-				with inf_c9:
+				with inf_c10:
 					st.slider( label='Max Tokens', min_value=0, max_value=8192, step=128,
 						key='max_tokens', help='Reserve this many response tokens. Zero selects 1,024.' )
 				if st.button( label='Reset', key='doc_probability_controls_reset', width='stretch', icon='🔄' ):

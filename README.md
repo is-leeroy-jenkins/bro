@@ -429,10 +429,10 @@ Internal document OCR continues to request plain text.
 - Min-P
 - Top-K
 - Repeat Penalty
-- Repeat Window
 
 **Row 2**
 
+- Repeat Window
 - Presence Penalty
 - Frequency Penalty
 - Random Seed
