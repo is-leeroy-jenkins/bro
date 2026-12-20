@@ -245,20 +245,18 @@ Bro checks the configured path before attempting model initialization.
 Vision requires a **matching multimodal projector GGUF** from the same repository and a
 `llama-cpp-python>=0.3.26` build with MTMD support. The projector is optional for text generation.
 
-Bro resolves the projector in this order:
-
-1. `cfg.MMPROJ_PATH`
-2. `cfg.MM_PROJ_PATH`
-3. `BRO_MMPROJ_PATH`
-4. `GEMMA_MMPROJ_PATH`
-Example:
+Place `mmproj-F16.gguf` beside the configured language model. Bro uses this filename by
+default, including when `BRO_LLM_PATH` points to a different directory. To use another
+location, set `BRO_MMPROJ_PATH` before starting Streamlit. The legacy `GEMMA_MMPROJ_PATH`
+is used only when `BRO_MMPROJ_PATH` is unset or empty. An explicit path takes precedence
+even when the file is missing.
 
 ```powershell
 $env:BRO_MMPROJ_PATH="C:\Users\you\models\mmproj-F16.gguf"
 ```
 
-If no compatible projector is explicitly configured, text functionality remains available and
-**Image to Text** shows a controlled warning instead of attempting an invalid multimodal call.
+A missing projector leaves text generation available. **Image to Text** identifies missing
+files by path and disables **Run Image Analysis** until the prerequisites are available.
 
 ## ▶️ Running Bro
 
@@ -276,7 +274,7 @@ appended by `app.py` when necessary.
 | Configuration Item | Purpose |
 | --- | --- |
 | `cfg.MODEL_PATH` | Path to the local Gemma 3 4B IT GGUF. |
-| `cfg.MMPROJ_PATH` / `cfg.MM_PROJ_PATH` | Optional configured Gemma 3 multimodal-projector path. |
+| `cfg.MMPROJ_PATH` / `cfg.MM_PROJ_PATH` | Resolved projector path and optional environment override, respectively. |
 | `BRO_MMPROJ_PATH` / `GEMMA_MMPROJ_PATH` | Environment-variable alternatives for the multimodal projector. |
 | `cfg.DEFAULT_CTX` | Default llama.cpp context window. |
 | `cfg.CORES` | Maximum CPU thread count exposed by runtime controls. |
@@ -788,8 +786,9 @@ Instruction/ Training / Planning
 Writing / Administrative
 ```
 
-For **Image to Text**, Bro can expose populated `Image Analysis` templates only when the multimodal
-runtime is available.
+**Image to Text** lists populated `Image Analysis` templates from SQLite even when the
+model, projector or multimodal handler is unavailable. You can select and edit instructions
+before running inference.
 
 `Speech API`, `Transcription API`, `Image Generation`, and `Image Editing` remain preserved in SQLite
 for Prompt Engineering/database management but are not offered to incompatible Gemma execution
