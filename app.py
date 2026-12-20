@@ -1505,15 +1505,8 @@ def build_effective_prompt_preview( user_input: str ) -> str:
 	Returns:
 		str: Human-readable prompt preview.
 	"""
-	system_instructions = get_effective_system_instructions( )
-	task_block = build_task_instruction_block( )
-	preview_parts: List[ str ] = [ ]
-	if system_instructions:
-		preview_parts.extend( [ '[System Instructions]', system_instructions ] )
-	if task_block:
-		preview_parts.extend( [ '[Task Instructions]', task_block ] )
-	preview_parts.extend( [ '[User Input]', user_input or '' ] )
-	return '\n\n'.join( preview_parts ).strip( )
+	messages = build_chat_messages( user_input, preview=True )
+	return '\n\n'.join( f'[{message[ "role" ].title( )}]\n{message[ "content" ]}' for message in messages )
 
 
 def get_runtime_llm( ) -> Llama:
@@ -1528,13 +1521,12 @@ def get_runtime_llm( ) -> Llama:
 	"""
 	ctx_value = int( st.session_state.get( 'context_window', cfg.DEFAULT_CTX ) or cfg.DEFAULT_CTX )
 	thread_value = int( st.session_state.get( 'cpu_threads', cfg.CORES ) or cfg.CORES )
-	repeat_window_value = int( st.session_state.get( 'repeat_window', 0 ) or 0 )
+	repeat_window_value = st.session_state.get( 'repeat_window', 64 )
 	if ctx_value <= 0:
 		ctx_value = int( cfg.DEFAULT_CTX )
 	if thread_value <= 0:
 		thread_value = int( cfg.CORES )
-	if repeat_window_value <= 0:
-		repeat_window_value = 64
+
 	batch_size_value = int( st.session_state.get( 'batch_size', 512 ) or 512 )
 	micro_batch_size_value = int( st.session_state.get( 'micro_batch_size', 128 ) or 128 )
 	runtime_llm = load_llm( ctx_value, thread_value, repeat_window_value, batch_size_value,
@@ -1544,7 +1536,7 @@ def get_runtime_llm( ) -> Llama:
 	return runtime_llm
 
 
-def build_chat_messages( user_input: str ) -> List[ Dict[ str, str ] ]:
+def build_chat_messages( user_input: str, preview: bool = False ) -> List[ Dict[ str, str ] ]:
 	"""Builds the chat-message sequence consumed by llama.cpp.
 
 	Purpose:
@@ -1554,11 +1546,13 @@ def build_chat_messages( user_input: str ) -> List[ Dict[ str, str ] ]:
 
 	Args:
 		user_input (str): Current user request text.
+		preview (bool): Preview the most recent request without its answer. Defaults to False.
 
 	Returns:
 		List[Dict[str, str]]: Ordered chat messages for Gemma 3 chat-template serialization.
 	"""
-	throw_if( 'user_input', user_input )
+	if not preview:
+		throw_if( 'user_input', user_input )
 	system_instructions = get_effective_system_instructions( )
 	task_block = build_task_instruction_block( )
 	use_semantic = bool( st.session_state.get( 'use_semantic', False ) )
@@ -1574,7 +1568,7 @@ def build_chat_messages( user_input: str ) -> List[ Dict[ str, str ] ]:
 	if task_block:
 		system_parts.append( task_block )
 
-	if use_semantic and embedder is not None:
+	if user_input and use_semantic and embedder is not None:
 		try:
 			with sqlite3.connect( cfg.DB_PATH ) as conn:
 				rows = conn.execute( 'SELECT chunk, vector FROM embeddings' ).fetchall( )
@@ -1599,7 +1593,7 @@ def build_chat_messages( user_input: str ) -> List[ Dict[ str, str ] ]:
 			Logger( ).write( exception )
 
 	if use_document_context and isinstance( basic_docs, list ):
-		for document_text in basic_docs[ :6 ]:
+		for document_text in basic_docs:
 			if document_text:
 				system_parts.append( f'Document Context:\n{document_text}' )
 
@@ -1625,18 +1619,24 @@ def build_chat_messages( user_input: str ) -> List[ Dict[ str, str ] ]:
 			if not is_current_turn:
 				history_messages.append( { 'role': role, 'content': content } )
 
-		expected_role = 'user'
+		if (preview and not st.session_state.get( 'text_chat_input' ) and len( history_messages ) >= 2
+			and history_messages[ -2 ] == { 'role': 'user', 'content': user_input }
+			and history_messages[ -1 ][ 'role' ] == 'assistant'):
+			history_messages = history_messages[ :-2 ]
 		normalized_history: List[ Dict[ str, str ] ] = [ ]
 		for history_message in history_messages:
-			if history_message[ 'role' ] != expected_role:
-				continue
-			normalized_history.append( history_message )
-			expected_role = 'assistant' if expected_role == 'user' else 'user'
+			if history_message[ 'role' ] == 'user':
+				if normalized_history and normalized_history[ -1 ][ 'role' ] == 'user':
+					normalized_history.pop( )
+				normalized_history.append( history_message )
+			elif normalized_history and normalized_history[ -1 ][ 'role' ] == 'user':
+				normalized_history.append( history_message )
 		if normalized_history and normalized_history[ -1 ][ 'role' ] == 'user':
 			normalized_history.pop( )
 		chat_messages.extend( normalized_history )
 
-	chat_messages.append( { 'role': 'user', 'content': user_input } )
+	if user_input:
+		chat_messages.append( { 'role': 'user', 'content': user_input } )
 	return chat_messages
 
 
@@ -1699,14 +1699,12 @@ def run_direct_llm_turn( system_instruction: str, user_input: str, temperature: 
 			'repeat_penalty': float( repeat_penalty ),
 			'stream': stream
 		}
-		top_k_value = int( st.session_state.get( 'top_k', 0 ) )
-		seed_value = int( st.session_state.get( 'random_seed', 0 ) )
+		top_k_value = st.session_state.get( 'top_k', 0 )
+		seed_value = st.session_state.get( 'random_seed', 0 )
 		frequency_penalty_value = float( st.session_state.get( 'frequency_penalty', 0.0 ) )
 		presence_penalty_value = float( st.session_state.get( 'presense_penalty', 0.0 ) )
-		if top_k_value > 0:
-			generation_args[ 'top_k' ] = top_k_value
-		if seed_value > 0:
-			generation_args[ 'seed' ] = seed_value
+		generation_args[ 'top_k' ] = top_k_value
+		generation_args[ 'seed' ] = seed_value
 		if frequency_penalty_value > 0:
 			generation_args[ 'frequency_penalty' ] = frequency_penalty_value
 		if presence_penalty_value > 0:
@@ -1779,8 +1777,8 @@ def run_llm_turn( user_input: str, temperature: float, top_p: float, repeat_pena
 		temperature_value = float( temperature )
 		top_p_value = float( top_p )
 		repeat_penalty_value = float( repeat_penalty )
-		top_k_value = int( st.session_state.get( 'top_k', 0 ) )
-		seed_value = int( st.session_state.get( 'random_seed', 0 ) )
+		top_k_value = st.session_state.get( 'top_k', 0 )
+		seed_value = st.session_state.get( 'random_seed', 0 )
 		frequency_penalty_value = float( st.session_state.get( 'frequency_penalty', 0.0 ) )
 		presence_penalty_value = float( st.session_state.get( 'presense_penalty', 0.0 ) )
 		response_format_value = str( st.session_state.get( 'response_format', 'Markdown' ) )
@@ -1793,10 +1791,8 @@ def run_llm_turn( user_input: str, temperature: float, top_p: float, repeat_pena
 			'repeat_penalty': repeat_penalty_value,
 			'stream': stream
 		}
-		if top_k_value > 0:
-			generation_args[ 'top_k' ] = top_k_value
-		if seed_value > 0:
-			generation_args[ 'seed' ] = seed_value
+		generation_args[ 'top_k' ] = top_k_value
+		generation_args[ 'seed' ] = seed_value
 		if frequency_penalty_value > 0:
 			generation_args[ 'frequency_penalty' ] = frequency_penalty_value
 		if presence_penalty_value > 0:
@@ -1890,7 +1886,7 @@ def load_vision_llm( ctx: int, threads: int, repeat_window: int, batch_size: int
 			return None
 		ctx_value = int( ctx ) if int( ctx ) > 0 else int( cfg.DEFAULT_CTX )
 		thread_value = int( threads ) if int( threads ) > 0 else int( cfg.CORES )
-		repeat_window_value = int( repeat_window ) if int( repeat_window ) > 0 else 64
+		repeat_window_value = repeat_window
 		batch_size_value = int( batch_size ) if int( batch_size ) > 0 else 512
 		micro_batch_size_value = int( micro_batch_size ) if int( micro_batch_size ) > 0 else 128
 		micro_batch_size_value = min( micro_batch_size_value, batch_size_value )
@@ -1922,7 +1918,7 @@ def get_vision_runtime_llm( ) -> Any:
 		raise RuntimeError( 'A compatible Gemma 3 mmproj GGUF file is required for Image-to-Text.' )
 	ctx_value = int( st.session_state.get( 'context_window', cfg.DEFAULT_CTX ) or cfg.DEFAULT_CTX )
 	thread_value = int( st.session_state.get( 'cpu_threads', cfg.CORES ) or cfg.CORES )
-	repeat_window_value = int( st.session_state.get( 'repeat_window', 64 ) or 64 )
+	repeat_window_value = st.session_state.get( 'repeat_window', 64 )
 	batch_size_value = int( st.session_state.get( 'batch_size', 512 ) or 512 )
 	micro_batch_size_value = int( st.session_state.get( 'micro_batch_size', 128 ) or 128 )
 	runtime_llm = load_vision_llm( ctx_value, thread_value, repeat_window_value, batch_size_value,
@@ -2018,7 +2014,7 @@ def run_vision_turn( image_payloads: List[ Dict[ str, Any ] ], user_input: str =
 	if not image_payloads:
 		return ''
 	task = str( st.session_state.get( 'vision_task', 'Extract Visible Text' ) )
-	if task == 'Compare Images' and len( image_payloads ) < 2:
+	if not instruction_override and task == 'Compare Images' and len( image_payloads ) < 2:
 		if show_errors:
 			st.error( 'Compare Images requires at least two uploaded images.' )
 		return ''
@@ -2045,7 +2041,7 @@ def run_vision_turn( image_payloads: List[ Dict[ str, Any ] ], user_input: str =
 		if len( content_parts ) == 1:
 			return ''
 		messages: List[ Dict[ str, Any ] ] = [ ]
-		system_instructions = get_effective_system_instructions( )
+		system_instructions = '' if instruction_override else get_effective_system_instructions( )
 		if system_instructions:
 			messages.append( { 'role': 'system', 'content': system_instructions } )
 		messages.append( { 'role': 'user', 'content': content_parts } )
@@ -2053,16 +2049,14 @@ def run_vision_turn( image_payloads: List[ Dict[ str, Any ] ], user_input: str =
 			'messages': messages,
 			'max_tokens': int( st.session_state.get( 'max_tokens', 1024 ) or 1024 ),
 			'temperature': float( st.session_state.get( 'temperature', 0.0 ) ),
-			'top_p': float( st.session_state.get( 'top_percent', 0.95 ) or 0.95 ),
-			'repeat_penalty': float( st.session_state.get( 'repeat_penalty', 1.1 ) or 1.1 ),
+			'top_p': st.session_state.get( 'top_percent', 0.95 ),
+			'repeat_penalty': st.session_state.get( 'repeat_penalty', 1.1 ),
 			'stream': bool( stream )
 		}
-		top_k_value = int( st.session_state.get( 'top_k', 0 ) )
-		seed_value = int( st.session_state.get( 'random_seed', 0 ) )
-		if top_k_value > 0:
-			generation_args[ 'top_k' ] = top_k_value
-		if seed_value > 0:
-			generation_args[ 'seed' ] = seed_value
+		top_k_value = st.session_state.get( 'top_k', 0 )
+		seed_value = st.session_state.get( 'random_seed', 0 )
+		generation_args[ 'top_k' ] = top_k_value
+		generation_args[ 'seed' ] = seed_value
 		generation_args[ 'presence_penalty' ] = float( st.session_state.get( 'presense_penalty', 0.0 ) )
 		generation_args[ 'frequency_penalty' ] = float( st.session_state.get( 'frequency_penalty', 0.0 ) )
 		vision_format = str( response_format_override or
@@ -2398,8 +2392,8 @@ def render_system_instructions_controls( workflow: str, include_preset: bool,
 		if bool( st.session_state.get( 'preview_effective_prompt', False ) ):
 			st.text_area( label='Effective Prompt Preview',
 				value=build_effective_prompt_preview(
-					str( st.session_state.get( 'last_preview_input', '' ) or '' ) ),
-				height=220, disabled=True, key=f'{workflow_key}_effective_prompt_preview' )
+					(st.session_state.get( 'text_chat_input' ) or st.session_state.last_preview_input).strip( ) ),
+				height=220, disabled=True )
 
 # ----------- DATABASE UTILITIES -------------------------
 
@@ -3761,7 +3755,7 @@ def load_llm( ctx: int, threads: int, repeat_window: int, batch_size: int,
 		from llama_cpp import Llama
 		ctx_value = int( ctx ) if int( ctx ) > 0 else int( cfg.DEFAULT_CTX )
 		thread_value = int( threads ) if int( threads ) > 0 else int( cfg.CORES )
-		repeat_window_value = int( repeat_window ) if int( repeat_window ) > 0 else 64
+		repeat_window_value = repeat_window
 		batch_size_value = int( batch_size ) if int( batch_size ) > 0 else 512
 		micro_batch_size_value = int( micro_batch_size ) if int( micro_batch_size ) > 0 else 128
 		micro_batch_size_value = min( micro_batch_size_value, batch_size_value )
@@ -4526,6 +4520,51 @@ def decode_embedding_rows( ) -> List[ Tuple[ str, np.ndarray ] ]:
 	return rows_out
 
 
+def clear_semantic_results( ) -> None:
+	"""Discard the previous search and editor selection.
+
+	Purpose:
+		Prevent row selections from being reused for a different result set.
+
+	Returns:
+		None: Resets query state without changing shared prompt context.
+	"""
+	st.session_state.update( semantic_result_rows=[ ], semantic_selected_rows=[ ], semantic_last_query='' )
+	st.session_state.pop( 'semantic_results_editor', None )
+
+def refresh_semantic_diagnostics( ) -> None:
+	"""Read cumulative semantic index statistics.
+
+	Purpose:
+		Count unique source names and all stored chunks, including legacy vectors
+		whose original document names are unavailable.
+
+	Returns:
+		None: Updates the index metrics in session state.
+	"""
+	try:
+		with create_connection( ) as conn:
+			columns = { row[ 1 ] for row in conn.execute( 'PRAGMA table_info(embeddings)' ) }
+			source = 'source_name' if 'source_name' in columns else 'NULL'
+			rows = conn.execute( f"""
+				SELECT {source}, length(vector), COUNT(*) FROM embeddings
+				GROUP BY 1, 2
+			""" ).fetchall( )
+		names = sorted( { name for name, size, count in rows if name } )
+		sizes = { size for name, size, count in rows if size }
+		st.session_state.update( semantic_uploaded_names=names, semantic_index_doc_count=len( names ),
+			semantic_index_chunk_count=sum( count for name, size, count in rows ),
+			semantic_index_dim=next( iter( sizes ) ) // 4 if len( sizes ) == 1 else 0,
+			semantic_unknown_chunks=sum( count for name, size, count in rows if not name ) )
+	except Exception as e:
+		exception = Error( e )
+		exception.module = 'app'
+		exception.cause = 'Semantic Search'
+		exception.method = 'refresh_semantic_diagnostics( ) -> None'
+		Logger( ).write( exception )
+		st.error( f'Could not read index diagnostics. {e}' )
+
+
 def clear_semantic_index( ) -> None:
 	"""Clears the semantic-search embeddings table and related diagnostics.
 
@@ -4539,21 +4578,16 @@ def clear_semantic_index( ) -> None:
 	with sqlite3.connect( cfg.DB_PATH ) as conn:
 		conn.execute( 'DELETE FROM embeddings' )
 		conn.commit( )
-	st.session_state[ 'semantic_result_rows' ] = [ ]
-	st.session_state[ 'semantic_selected_rows' ] = [ ]
-	st.session_state[ 'semantic_index_chunk_count' ] = 0
-	st.session_state[ 'semantic_index_dim' ] = 0
-	st.session_state[ 'semantic_index_doc_count' ] = 0
-	st.session_state[ 'semantic_uploaded_names' ] = [ ]
-	st.session_state[ 'semantic_last_query' ] = ''
+	clear_semantic_results( )
+	refresh_semantic_diagnostics( )
 
 
 def build_semantic_index( uploaded_files: List[ Any ] ) -> Dict[ str, Any ]:
 	"""Builds or appends a document-aware semantic chunk index.
 
 	Purpose:
-		Extracts text, creates bounded overlapping chunks, embeds them, and persists vectors using the
-		existing embeddings table schema.
+		Stage all text and vectors before writing. Store source names with new
+		chunks and roll back the entire operation if any database write fails.
 
 	Args:
 		uploaded_files (List[Any]): Uploaded Streamlit files.
@@ -4561,60 +4595,58 @@ def build_semantic_index( uploaded_files: List[ Any ] ) -> Dict[ str, Any ]:
 	Returns:
 		Dict[str, Any]: Index build status and diagnostics.
 	"""
-	if embedder is None:
-		return { 'success': False, 'message': 'Embedding model unavailable.', 'doc_count': 0,
+	try:
+		throw_if( 'uploaded_files', uploaded_files )
+		if embedder is None:
+			raise RuntimeError( 'Embedding model unavailable.' )
+		chunk_size = st.session_state.semantic_chunk_size
+		overlap = st.session_state.semantic_chunk_overlap
+		if not 0 <= overlap < chunk_size:
+			raise ValueError( 'Chunk overlap must be smaller than chunk size.' )
+		replace = st.session_state.semantic_clear_existing
+		if replace == st.session_state.semantic_append_existing:
+			raise ValueError( 'Choose either replacement or append.' )
+
+		chunk_rows: List[ Tuple[ str, str ] ] = [ ]
+		for file in uploaded_files:
+			text = extract_text( file.getvalue( ), file.name )
+			chunks = chunk_text( text, size=chunk_size, overlap=overlap ) if text else [ ]
+			if not chunks:
+				raise ValueError( f'No extractable text in {file.name}.' )
+			chunk_rows.extend( (file.name, chunk) for chunk in chunks )
+
+		vectors = np.asarray( embedder.encode( [ chunk for name, chunk in chunk_rows ],
+			show_progress_bar=False ), dtype=np.float32 )
+		if (vectors.ndim != 2 or len( vectors ) != len( chunk_rows ) or not vectors.shape[ 1 ]
+			or not np.isfinite( vectors ).all( )):
+			raise ValueError( 'The embedding model returned incomplete or invalid vectors.' )
+
+		with create_connection( ) as conn:
+			conn.execute( 'BEGIN IMMEDIATE' )
+			if replace:
+				conn.execute( 'DELETE FROM embeddings' )
+			elif conn.execute( 'SELECT 1 FROM embeddings WHERE length(vector) <> ? LIMIT 1',
+				(vectors[ 0 ].nbytes,) ).fetchone( ):
+				raise ValueError( 'The new vectors do not match the existing index dimension.' )
+			columns = { row[ 1 ] for row in conn.execute( 'PRAGMA table_info(embeddings)' ) }
+			if 'source_name' not in columns:
+				conn.execute( 'ALTER TABLE embeddings ADD COLUMN source_name TEXT' )
+			conn.executemany( 'INSERT INTO embeddings (source_name, chunk, vector) VALUES (?, ?, ?)',
+				( (name, chunk, vector.tobytes( )) for (name, chunk), vector in zip( chunk_rows, vectors ) ) )
+	except Exception as e:
+		exception = Error( e )
+		exception.module = 'app'
+		exception.cause = 'Semantic Search'
+		exception.method = 'build_semantic_index( uploaded_files: List[ Any ] ) -> Dict[ str, Any ]'
+		Logger( ).write( exception )
+		return { 'success': False, 'message': f'Index unchanged. {e}', 'doc_count': 0,
 			'chunk_count': 0, 'vector_dim': 0 }
-	chunk_size = int( st.session_state.get( 'semantic_chunk_size', 1200 ) )
-	chunk_overlap = int( st.session_state.get( 'semantic_chunk_overlap', 200 ) )
-	clear_existing = bool( st.session_state.get( 'semantic_clear_existing', True ) )
-	append_existing = bool( st.session_state.get( 'semantic_append_existing', False ) )
-	if clear_existing and not append_existing:
-		clear_semantic_index( )
-	chunk_rows: List[ Tuple[ str, str ] ] = [ ]
-	doc_names: List[ str ] = [ ]
-	for uploaded_file in uploaded_files:
-		try:
-			file_name = str( getattr( uploaded_file, 'name', '' ) or '' ).strip( )
-			file_bytes = uploaded_file.getvalue( )
-		except Exception as e:
-			exception = Error( e )
-			exception.module = 'app'
-			exception.cause = 'build_semantic_index'
-			exception.method = 'build_semantic_index( uploaded_files: List[Any] ) -> Dict[str, Any]'
-			Logger( ).write( exception )
-			continue
-		if not file_name or not file_bytes:
-			continue
-		text_value = extract_text( file_bytes=file_bytes, file_name=file_name )
-		if not text_value:
-			try:
-				text_value = file_bytes.decode( errors='ignore' )
-			except Exception:
-				text_value = ''
-		if not text_value:
-			continue
-		chunks = chunk_text( text=text_value, size=chunk_size, overlap=chunk_overlap )
-		for chunk_value in chunks:
-			chunk_rows.append( (file_name, chunk_value) )
-		if chunks:
-			doc_names.append( file_name )
-	if not chunk_rows:
-		return { 'success': False, 'message': 'No extractable text was found in the uploaded files.',
-			'doc_count': 0, 'chunk_count': 0, 'vector_dim': 0 }
-	chunk_values = [ row[ 1 ] for row in chunk_rows ]
-	vecs = np.asarray( embedder.encode( chunk_values, show_progress_bar=False ), dtype=np.float32 )
-	with sqlite3.connect( cfg.DB_PATH ) as conn:
-		for (_document_name, chunk_value), vec in zip( chunk_rows, vecs ):
-			conn.execute( 'INSERT INTO embeddings (chunk, vector) VALUES (?, ?)',
-				(chunk_value, vec.tobytes( )) )
-		conn.commit( )
-	vector_dim = int( vecs.shape[ 1 ] ) if len( vecs.shape ) == 2 else 0
-	st.session_state[ 'semantic_uploaded_names' ] = doc_names
-	st.session_state[ 'semantic_index_doc_count' ] = len( set( doc_names ) )
-	st.session_state[ 'semantic_index_chunk_count' ] = len( chunk_rows )
-	st.session_state[ 'semantic_index_dim' ] = vector_dim
+
+	clear_semantic_results( )
+	refresh_semantic_diagnostics( )
 	return { 'success': True, 'message': 'Semantic index built successfully.',
-		'doc_count': len( set( doc_names ) ), 'chunk_count': len( chunk_rows ), 'vector_dim': vector_dim }
+		'doc_count': st.session_state.semantic_index_doc_count,
+		'chunk_count': st.session_state.semantic_index_chunk_count, 'vector_dim': vectors.shape[ 1 ] }
 
 
 def query_semantic_index( query_text: str ) -> List[ Dict[ str, Any ] ]:
@@ -4630,37 +4662,48 @@ def query_semantic_index( query_text: str ) -> List[ Dict[ str, Any ] ]:
 	Returns:
 		List[Dict[str, Any]]: Ranked semantic result rows.
 	"""
-	if not query_text or not query_text.strip( ) or embedder is None:
+	clear_semantic_results( )
+	try:
+		throw_if( 'query_text', query_text )
+		if embedder is None:
+			raise RuntimeError( 'Embedding model unavailable.' )
+		top_k = int( st.session_state.get( 'semantic_top_k', 8 ) )
+		min_similarity = float( st.session_state.get( 'semantic_min_similarity', 0.0 ) )
+		rows = decode_embedding_rows( )
+		if not rows:
+			return [ ]
+		query_vector = np.asarray(
+			embedder.encode( [ query_text.strip( ) ], show_progress_bar=False )[ 0 ],
+			dtype=np.float32
+		)
+		scored_rows: List[ Dict[ str, Any ] ] = [ ]
+		for chunk_text_value, vector in rows:
+			if vector.size != query_vector.size:
+				continue
+			score = cosine_similarity( query_vector, vector )
+			if score < min_similarity:
+				continue
+			scored_rows.append( {
+				'Selected': False,
+				'Score': float( score ),
+				'Chunk': chunk_text_value,
+				'Length': len( chunk_text_value )
+			} )
+		scored_rows.sort( key=lambda row: row[ 'Score' ], reverse=True )
+		results = scored_rows[ :top_k ]
+		for rank, row in enumerate( results, start=1 ):
+			row[ 'Rank' ] = rank
+		st.session_state[ 'semantic_last_query' ] = query_text.strip( )
+		st.session_state[ 'semantic_result_rows' ] = results
+		return results
+	except Exception as e:
+		exception = Error( e )
+		exception.module = 'app'
+		exception.cause = 'Semantic Search'
+		exception.method = 'query_semantic_index( query_text: str ) -> List[ Dict[ str, Any ] ]'
+		Logger( ).write( exception )
+		st.error( f'Search failed. {e}' )
 		return [ ]
-	top_k = int( st.session_state.get( 'semantic_top_k', 8 ) )
-	min_similarity = float( st.session_state.get( 'semantic_min_similarity', 0.0 ) )
-	rows = decode_embedding_rows( )
-	if not rows:
-		return [ ]
-	query_vector = np.asarray(
-		embedder.encode( [ query_text.strip( ) ], show_progress_bar=False )[ 0 ],
-		dtype=np.float32
-	)
-	scored_rows: List[ Dict[ str, Any ] ] = [ ]
-	for chunk_text_value, vector in rows:
-		if vector.size != query_vector.size:
-			continue
-		score = cosine_similarity( query_vector, vector )
-		if score < min_similarity:
-			continue
-		scored_rows.append( {
-			'Selected': False,
-			'Score': float( score ),
-			'Chunk': chunk_text_value,
-			'Length': len( chunk_text_value )
-		} )
-	scored_rows.sort( key=lambda row: row[ 'Score' ], reverse=True )
-	results = scored_rows[ :top_k ]
-	for rank, row in enumerate( results, start=1 ):
-		row[ 'Rank' ] = rank
-	st.session_state[ 'semantic_last_query' ] = query_text.strip( )
-	st.session_state[ 'semantic_result_rows' ] = results
-	return results
 
 
 def create_semantic_context( ) -> str:
@@ -4716,6 +4759,9 @@ def send_text_chunks( ) -> None:
 	Purpose:
 		Adds selected semantic chunks to the shared document context buffer used by Text
 		Generation.
+
+	Returns:
+		None: Enables document context after appending a nonempty selection.
 	"""
 	context_text = create_semantic_context( )
 	if not context_text:
@@ -4727,7 +4773,7 @@ def send_text_chunks( ) -> None:
 	
 	existing_docs.append( context_text )
 	st.session_state[ 'basic_docs' ] = existing_docs
-	st.session_state[ 'use_semantic' ] = True
+	st.session_state[ 'use_document_context' ] = True
 
 def send_docqna_chunks( ) -> None:
 	"""Adds selected semantic chunks to the context buffer used by Document Q&A prompt construction.
@@ -4735,6 +4781,9 @@ def send_docqna_chunks( ) -> None:
 	Purpose:
 		Adds selected semantic chunks to the context buffer used by Document Q&A prompt
 		construction.
+
+	Returns:
+		None: Enables semantic context after appending a nonempty selection.
 	"""
 	context_text = create_semantic_context( )
 	if not context_text:
@@ -4746,6 +4795,7 @@ def send_docqna_chunks( ) -> None:
 	
 	buffer_rows.append( context_text )
 	st.session_state[ 'semantic_context_buffer' ] = buffer_rows
+	st.session_state[ 'docqna_include_semantic_context' ] = True
 
 # ==============================================================================
 # Init
@@ -4777,6 +4827,13 @@ with st.sidebar:
 		if 'Image to Text' not in mode_options:
 			mode_options.append( 'Image to Text' )
 		mode = st.radio( label='Select', options=mode_options, index=0 )
+
+# Preserve shared settings when a mode stops rendering their widgets.
+for shared_key in ( 'use_semantic', 'use_document_context', 'docqna_include_semantic_context',
+	'semantic_top_k', 'semantic_min_similarity', 'semantic_query_text', 'response_language',
+	'response_format', 'task_preset', 'system_instructions', 'use_chat_history' ):
+	if shared_key in st.session_state:
+		st.session_state[ shared_key ] = st.session_state[ shared_key ]
 
 # ==============================================================================
 # TEXT GENERATION MODE
@@ -5058,9 +5115,10 @@ if mode == 'Text Generation':
 			with st.chat_message( r ):
 				st.markdown( c )
 		
-		user_input = st.chat_input( 'Ask Bro…' )
-		if user_input:
-			st.session_state[ 'last_preview_input' ] = str( user_input )
+		user_input = st.chat_input( 'Ask Bro…', key='text_chat_input' )
+		if user_input and user_input.strip( ):
+			user_input = user_input.strip( )
+			st.session_state[ 'last_preview_input' ] = user_input
 			save_message( 'user', user_input )
 			st.session_state.messages.append( ('user', user_input) )
 			with st.chat_message( 'user' ):
@@ -5075,12 +5133,14 @@ if mode == 'Text Generation':
 					max_tokens=int( st.session_state.get( 'max_tokens', 1024 ) ) or 1024,
 					stream=True, output=out )
 			
-			save_message( 'assistant', buf )
-			st.session_state.messages.append( ('assistant', buf) )
+			if buf and buf.strip( ):
+				save_message( 'assistant', buf )
+				st.session_state.messages.append( ('assistant', buf) )
 		
 		if st.button( '🧹 Clear Chat' ):
 			clear_history( )
 			st.session_state.messages = [ ]
+			st.session_state.last_preview_input = ''
 			st.rerun( )
 
 
@@ -5188,7 +5248,8 @@ elif mode == 'Image to Text':
 			render_system_instructions_controls( workflow='Image to Text', include_preset=False, include_preview=False )
 
 		uploaded_images = st.file_uploader( label='Upload Image(s)',
-			type=[ 'png', 'jpg', 'jpeg', 'webp' ], accept_multiple_files=True, key='vision_uploads' )
+			type=[ 'png', 'jpg', 'jpeg', 'webp' ], accept_multiple_files=True, key='vision_uploads',
+			on_change=st.session_state.update, kwargs={ 'vision_last_response': '' } )
 		image_payloads: List[ Dict[ str, Any ] ] = [ ]
 		if uploaded_images:
 			preview_columns = st.columns( min( 4, len( uploaded_images ) ) )
@@ -5209,6 +5270,9 @@ elif mode == 'Image to Text':
 				response = run_vision_turn( image_payloads=image_payloads, user_input=vision_question,
 					stream=True, output=vision_output, show_errors=True )
 				st.session_state[ 'vision_last_response' ] = response
+		elif st.session_state.vision_last_response:
+			with st.chat_message( 'assistant' ):
+				st.markdown( st.session_state.vision_last_response )
 
 # ==============================================================================
 # RETRIEVAL AUGMENTATION
@@ -5635,6 +5699,7 @@ elif mode == 'Document Q&A':
 
 		if st.button( '🧹 Clear Chat', key='doc_clear_chat' ):
 			clear_history( )
+			st.session_state.last_preview_input = ''
 			st.session_state.messages = [ ]
 			st.rerun( )
 
@@ -5642,6 +5707,8 @@ elif mode == 'Document Q&A':
 # SEMANTIC SEARCH
 # ==============================================================================
 elif mode == 'Semantic Search':
+	if 'semantic_unknown_chunks' not in st.session_state:
+		refresh_semantic_diagnostics( )
 	left, center, right = st.columns( [ 0.025, 0.95, 0.025 ] )
 	with center:
 		st.subheader( '🔍 Semantic Search', help=cfg.SEMANTIC_SEARCH )
@@ -5657,13 +5724,13 @@ elif mode == 'Semantic Search':
 				st.slider( label='Chunk Overlap', min_value=0, max_value=1000, step=25,
 					key='semantic_chunk_overlap' )
 			with idx_c3:
-				st.toggle( label='Clear Existing Index',
-					value=bool( st.session_state.get( 'semantic_clear_existing', True ) ),
-					key='semantic_clear_existing' )
+				st.toggle( label='Clear Existing Index', key='semantic_clear_existing',
+					on_change=st.session_state.update,
+					kwargs={ 'semantic_append_existing': st.session_state.semantic_clear_existing } )
 			with idx_c4:
-				st.toggle( label='Append to Existing Index',
-					value=bool( st.session_state.get( 'semantic_append_existing', False ) ),
-					key='semantic_append_existing' )
+				st.toggle( label='Append to Existing Index', key='semantic_append_existing',
+					on_change=st.session_state.update,
+					kwargs={ 'semantic_clear_existing': st.session_state.semantic_append_existing } )
 			with idx_c5:
 				st.toggle( label='Show Embedding Diagnostics',
 					value=bool( st.session_state.get( 'semantic_show_diagnostics', True ) ),
@@ -5702,6 +5769,8 @@ elif mode == 'Semantic Search':
 				with diag_c3:
 					st.metric( 'Vector Dimension',
 						int( st.session_state.get( 'semantic_index_dim', 0 ) ) )
+				if st.session_state.get( 'semantic_unknown_chunks', 0 ):
+					st.caption( 'Legacy chunks without source names are excluded from the document count.' )
 		
 		with st.expander( label='Semantic Query', icon='🧠', expanded=False ):
 			query_c1, query_c2, query_c3 = st.columns( [ 0.34, 0.33, 0.33 ], border=True,
@@ -5709,38 +5778,46 @@ elif mode == 'Semantic Search':
 			
 			with query_c1:
 				st.slider( label='Top K', min_value=1, max_value=25, step=1,
-					key='semantic_top_k' )
+					key='semantic_top_k', on_change=clear_semantic_results )
 			
 			with query_c2:
 				st.slider( label='Minimum Similarity', min_value=0.0, max_value=1.0, step=0.01,
-					key='semantic_min_similarity' )
+					key='semantic_min_similarity', on_change=clear_semantic_results )
 			
 			with query_c3:
 				st.toggle( label='Show Embedding Diagnostics',
-					value=bool( st.session_state.get( 'semantic_show_diagnostics', True ) ),
 					key='semantic_query_show_diagnostics' )
 			
 			semantic_query = st.text_area( label='Semantic Query', height=120,
-				key='semantic_query_text' )
+				key='semantic_query_text', on_change=clear_semantic_results )
 			
 			if st.button( 'Run Semantic Search', key='semantic_run_query', width='stretch' ):
-				rows = query_semantic_index( semantic_query )
-				if len( rows ) == 0:
-					st.info( 'No semantic matches found.' )
+				if not semantic_query.strip( ):
+					clear_semantic_results( )
+					st.info( 'Enter a semantic query.' )
+				elif embedder is None:
+					clear_semantic_results( )
+					st.error( 'Embedding model unavailable.' )
+				else:
+					rows = query_semantic_index( semantic_query )
+					if not rows:
+						st.info( 'No semantic matches found.' )
 			
 			if st.button( label='Reset', key='semantic_query_reset', width='stretch', icon='🔄' ):
 				for key in [ 'semantic_top_k', 'semantic_min_similarity', 'semantic_query_show_diagnostics',
 						'semantic_query_text' ]:
 					if key in st.session_state:
 						del st.session_state[ key ]
-				st.session_state[ 'semantic_result_rows' ] = [ ]
-				st.session_state[ 'semantic_selected_rows' ] = [ ]
+				clear_semantic_results( )
 				st.rerun( )
 			
 			result_rows = st.session_state.get( 'semantic_result_rows', [ ] )
+			if st.session_state.semantic_query_show_diagnostics:
+				st.caption( f"Last query: {st.session_state.semantic_last_query or 'None'} | "
+					f"Matches: {len( result_rows )} | Dimension: {st.session_state.semantic_index_dim}" )
 			if isinstance( result_rows, list ) and len( result_rows ) > 0:
 				edited_rows = st.data_editor( result_rows, hide_index=True,
-					use_container_width=True,
+					use_container_width=True, disabled=[ 'Score', 'Chunk', 'Length', 'Rank' ],
 					key='semantic_results_editor' )
 				
 				selected_rows = extract_selected_rows( edited_rows )
@@ -5753,13 +5830,19 @@ elif mode == 'Semantic Search':
 			
 			with act_c1:
 				if st.button( 'Send Selected Chunks to Text Generation', width='stretch' ):
-					send_text_chunks( )
-					st.success( 'Selected chunks added to shared Text Generation context.' )
+					if st.session_state.semantic_selected_rows:
+						send_text_chunks( )
+						st.success( 'Selected chunks added to shared Text Generation context.' )
+					else:
+						st.info( 'Select one or more chunks first.' )
 			
 			with act_c2:
 				if st.button( 'Send Selected Chunks to Document Q&A', width='stretch' ):
-					send_docqna_chunks( )
-					st.success( 'Selected chunks added to the shared Document Q&A context buffer.' )
+					if st.session_state.semantic_selected_rows:
+						send_docqna_chunks( )
+						st.success( 'Selected chunks added to the shared Document Q&A context buffer.' )
+					else:
+						st.info( 'Select one or more chunks first.' )
 			
 			with act_c3:
 				if st.button( 'Save Selected Chunks as Prompt Context', width='stretch' ):
@@ -5784,25 +5867,15 @@ elif mode == 'Semantic Search':
 			maint_c1, maint_c2, maint_c3 = st.columns( [ 0.34, 0.33, 0.33 ] )
 			
 			with maint_c1:
-				if st.button( 'Delete Index', width='stretch' ):
-					clear_semantic_index( )
+				if st.button( 'Delete Index', width='stretch', on_click=clear_semantic_index ):
 					st.success( 'Semantic index deleted.' )
 			
 			with maint_c2:
-				if st.button( 'Recompute Diagnostics', width='stretch' ):
-					rows = decode_embedding_rows( )
-					st.session_state[ 'semantic_index_chunk_count' ] = len( rows )
-					if len( rows ) > 0:
-						st.session_state[ 'semantic_index_dim' ] = int( rows[ 0 ][ 1 ].shape[ 0 ] )
-					else:
-						st.session_state[ 'semantic_index_dim' ] = 0
+				if st.button( 'Recompute Diagnostics', width='stretch', on_click=refresh_semantic_diagnostics ):
 					st.success( 'Diagnostics refreshed.' )
 			
 			with maint_c3:
-				if st.button( 'Clear Query Results', width='stretch' ):
-					st.session_state[ 'semantic_result_rows' ] = [ ]
-					st.session_state[ 'semantic_selected_rows' ] = [ ]
-					st.session_state[ 'semantic_last_query' ] = ''
+				if st.button( 'Clear Query Results', width='stretch', on_click=clear_semantic_results ):
 					st.success( 'Query results cleared.' )
 			
 			if bool( st.session_state.get( 'semantic_show_diagnostics', True ) ):
@@ -5917,6 +5990,15 @@ elif mode == 'Prompt Engineering':
 				prompt_row.get( 'Category', '' ) or '' )
 			st.session_state.pe_text = str( prompt_row.get( 'Text', '' ) or '' )
 			st.session_state[ 'prompt_category' ] = st.session_state.pe_category
+			if st.session_state.pe_cascade_enabled:
+				if is_prompt_category_allowed_for_workflow( st.session_state.pe_category, 'Text Generation' ):
+					apply_prompt_to_text_generation( st.session_state.pe_text )
+					apply_prompt_metadata_to_shared_state( category=st.session_state.pe_category,
+						task_type=st.session_state.pe_task_type_edit,
+						response_format=st.session_state.prompt_response_format,
+						language=st.session_state.pe_language_edit )
+				else:
+					st.warning( 'This category cannot be applied to Text Generation.' )
 		
 		# ------------------------------------------------------------------
 		# Filters
@@ -5979,19 +6061,18 @@ elif mode == 'Prompt Engineering':
 			where_clauses.append( 'Category = ?' )
 			params.append( selected_category )
 		where = 'WHERE ' + ' AND '.join( where_clauses ) if where_clauses else ''
-		offset = (int( st.session_state.pe_page ) - 1) * PAGE_SIZE
-		query = f'''SELECT ID, Caption, Name, Category, Text
-			FROM {TABLE}
-			{where}
-			ORDER BY {st.session_state.pe_sort_col} {st.session_state.pe_sort_dir}
-			LIMIT {PAGE_SIZE} OFFSET {offset}'''
 		count_query = f'SELECT COUNT(*) FROM {TABLE} {where}'
 		with get_conn( ) as conn:
-			rows = conn.execute( query, params ).fetchall( )
-			total_rows = int( conn.execute( count_query, params ).fetchone( )[ 0 ] )
-		total_pages = max( 1, math.ceil( total_rows / PAGE_SIZE ) )
-		if st.session_state.pe_page > total_pages:
-			st.session_state.pe_page = total_pages
+			total_rows = conn.execute( count_query, params ).fetchone( )[ 0 ]
+			total_pages = max( 1, math.ceil( total_rows / PAGE_SIZE ) )
+			st.session_state.pe_page = min( st.session_state.pe_page, total_pages )
+			offset = (st.session_state.pe_page - 1) * PAGE_SIZE
+			query = f'''SELECT ID, Caption, Name, Category, Text
+				FROM {TABLE}
+				{where}
+				ORDER BY {st.session_state.pe_sort_col} {st.session_state.pe_sort_dir}
+				LIMIT ? OFFSET ?'''
+			rows = conn.execute( query, [ *params, PAGE_SIZE, offset ] ).fetchall( )
 		
 		# ------------------------------------------------------------------
 		# Prompt table
@@ -6009,7 +6090,7 @@ elif mode == 'Prompt Engineering':
 		df_prompt_table = pd.DataFrame(
 			table_rows, columns=[ 'Selected', 'ID', 'Category', 'Caption', 'Name', 'Text' ] )
 		df_edited_prompts = st.data_editor( df_prompt_table, hide_index=True,
-			use_container_width=True, key='prompt_table' )
+			use_container_width=True, key='prompt_table', disabled=[ 'ID', 'Category', 'Caption', 'Name', 'Text' ] )
 		
 		# ------------------------------------------------------------------
 		# Selection processing
@@ -6020,13 +6101,7 @@ elif mode == 'Prompt Engineering':
 			pid = int( selected_rows[ 0 ][ 'ID' ] )
 			if pid != st.session_state.pe_selected_id:
 				load_prompt_for_edit( pid )
-				if bool( st.session_state.get( 'pe_cascade_enabled', False ) ):
-					apply_prompt_to_text_generation( st.session_state.pe_text )
-					apply_prompt_metadata_to_shared_state(
-						category=st.session_state.pe_category,
-						task_type=st.session_state.get( 'prompt_task', 'Chat' ),
-						response_format=st.session_state.get( 'prompt_response_format', 'Markdown' ),
-						language=st.session_state.get( 'pe_language', 'English' ) )
+
 		elif len( selected_rows ) > 1:
 			st.warning( 'Select exactly one prompt row.' )
 		
@@ -6150,8 +6225,9 @@ elif mode == 'Prompt Engineering':
 					task_type=st.session_state.get( 'prompt_task_generator', 'Chat' ),
 					response_format=st.session_state.get( 'prompt_format', 'Markdown' ),
 					language=st.session_state.get( 'pe_language', 'English' ) )
-				st.session_state[ 'pe_generated_template' ] = draft
-				st.session_state.pe_text = draft
+				if draft and draft.strip( ):
+					st.session_state[ 'pe_generated_template' ] = draft
+					st.session_state.pe_text = draft
 			if st.session_state.get( 'pe_generated_template', '' ):
 				st.text_area( 'Generated Draft', value=st.session_state.get( 'pe_generated_template', '' ),
 					height=180, disabled=True )
@@ -6192,6 +6268,9 @@ elif mode == 'Prompt Engineering':
 						update_prompt( int( st.session_state.pe_selected_id ), prompt_data )
 					else:
 						st.session_state.pe_selected_id = insert_prompt( prompt_data )
+					st.session_state[ 'pe_saved' ] = True
+					st.rerun( )
+				if st.session_state.pop( 'pe_saved', False ):
 					st.success( 'Saved.' )
 			with c2:
 				if st.session_state.pe_selected_id:
