@@ -67,7 +67,7 @@ The project model repository remains available here:
 | Vision-assisted PDF OCR | Document Q&A can fall back to Gemma 3 Image-to-Text for image-only PDF pages when OCR is enabled and a compatible multimodal projector is available. |
 | Expanded text tasks | Chat, Analysis, Reasoning, Coding, Writing, Editing, Summarization, Extraction, Classification, Translation, Comparison, and Structured Output. |
 | Bounded task controls | Enumerable parameters such as task type, spoken/written language, translation mode, response format, coding language, classification type, and vision task use bounded Streamlit controls rather than free-form entry. |
-| Structured responses | Plain Text, Markdown, Bullet List, Numbered List, Markdown Table, JSON, XML, YAML, CSV, and Code response contracts. JSON can use llama.cpp's structured response format support. |
+| Structured responses | Plain Text, Markdown, Bullet List, Numbered List, Markdown Table, JSON, XML, YAML, CSV, and Code response contracts. Bro applies llama.cpp’s JSON grammar and checks for a complete object. Other formats use prompt instructions. |
 | Persistent chat history | Saves local role/content chat messages to SQLite and restores history on startup. |
 | Category-aware system instructions | Filters prompt templates by persisted `Prompts.Category`, selects templates by primary key, supports manual editing, reset, XML ↔ Markdown conversion, presets, and effective-prompt preview. |
 | Document Q&A | Uploads PDF, TXT, or DOCX files, chunks extracted content, retrieves relevant excerpts, applies grounding policies, and sends the resulting context through the shared Gemma chat path. |
@@ -351,6 +351,12 @@ Structured Output
 - Use Self-Check
 - Prefer Deterministic Reasoning
 
+These controls are active for **Analysis** and **Reasoning**. Depth, Answer Only and Self-Check
+change the prompt. Self-Check requests a review within the same response. Prefer Deterministic
+Reasoning uses greedy decoding at temperature zero for the current request. The footer shows
+the effective temperature. Switching presets or disabling the toggle restores the selected
+sampling temperature. Results can still vary across hardware and runtime versions.
+
 ### 🧾 Coding Controls
 
 | Control | Options / Purpose |
@@ -407,6 +413,13 @@ CSV
 Code
 ```
 
+Text Generation, Document Q&A and Image to Text use the same format instructions. JSON
+requests use the runtime grammar. Bro buffers streamed JSON until it can parse one complete
+object. An invalid or truncated reply produces an error and is excluded from saved responses.
+This checks syntax and object shape. Other formats rely on the model following instructions.
+Include Headings applies to Plain Text and Markdown. Code fences apply to Markdown and Code.
+Internal document OCR continues to request plain text.
+
 ### 🎚️ Inference Settings
 
 **Row 1**
@@ -434,6 +447,11 @@ These values feed the shared llama.cpp generation path. Max Tokens is exposed up
 - Use Document Context
 - Use Semantic Context
 - Use Grounding
+
+With **Use Grounding** enabled, Text Generation requires a nonempty document or semantic
+excerpt before generation. Enable Use Document Context with selected passages, or enable
+Use Semantic Context with indexed text. Bro asks Gemma to limit its answer to those sources.
+It does not search the web or independently verify each claim.
 
 Text Generation, Image to Text and Document Q&A share the [Gemma 3 sampling defaults](https://unsloth.ai/docs/models/gemma-3-how-to-run-and-fine-tune).
 Temperature starts at 1.0, Top-P at 0.95, Top-K at 64 and Min-P at 0.0. The repeat penalty
@@ -569,6 +587,11 @@ the same guarded Gemma generation path used by Text Generation.
   - State Insufficient Information
   - Return Retrieved Excerpts
   - Best Supported Answer
+
+Document Q&A always needs at least one usable excerpt. Require Grounding requests support
+for each claim. Answer From Excerpts Only restricts the prompt to the supplied evidence.
+The insufficient-evidence selection tells Gemma how to respond when excerpts exist but
+do not fully answer the question.
 
 ### 🧮 Retrieval Backend
 
