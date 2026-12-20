@@ -1960,7 +1960,7 @@ def load_vision_llm( ctx: int, threads: int, repeat_window: int, batch_size: int
 		micro_batch_size_value = int( micro_batch_size ) if int( micro_batch_size ) > 0 else 128
 		micro_batch_size_value = min( micro_batch_size_value, batch_size_value )
 		chat_handler = MTMDChatHandler( clip_model_path=str( projector_path ), verbose=False )
-		return Llama( model_path=str( cfg.MODEL_PATH ), chat_handler=chat_handler,
+		return Llama( model_path=str( cfg.BRO_LLM_PATH ), chat_handler=chat_handler,
 			n_ctx=ctx_value, n_threads=thread_value, n_batch=batch_size_value,
 			n_ubatch=micro_batch_size_value, last_n_tokens_size=repeat_window_value, verbose=False )
 	except Exception as e:
@@ -1991,7 +1991,7 @@ def get_vision_runtime_llm( ) -> Any:
 	batch_size_value = int( st.session_state.get( 'batch_size', 512 ) or 512 )
 	micro_batch_size_value = int( st.session_state.get( 'micro_batch_size', 128 ) or 128 )
 	runtime_llm = load_vision_llm( ctx_value, thread_value, repeat_window_value, batch_size_value,
-		micro_batch_size_value, str( cfg.BRO_MMPROJ_PATH ) )
+		micro_batch_size_value, cfg.BRO_MMPROJ_PATH )
 	if runtime_llm is None:
 		raise RuntimeError( 'The Gemma 3 multimodal runtime could not be initialized.' )
 	return runtime_llm
@@ -4471,7 +4471,8 @@ def retrieve_chunks( query: str, k: int = None ) -> List[ Tuple[ str, str, float
 	return results[ : int( k_value ) ]
 
 def build_docqna_input( user_query: str, k: int = None ) -> str:
-	"""Builds a grounded Document Q&A prompt from instructions, active document names, retrieved excerpts, and user request.
+	"""Builds a grounded Document Q&A prompt from instructions, active document names,
+	retrieved excerpts, and user request.
 
 	Purpose:
 		Builds a grounded Document Q&A prompt from instructions, active document names,
