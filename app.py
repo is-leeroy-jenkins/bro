@@ -49,7 +49,6 @@ import hashlib
 import json
 from contextlib import closing, contextmanager
 from io import BytesIO
-import os
 import re
 import sqlite3
 import time
@@ -74,22 +73,16 @@ except ImportError:
 MODEL_PATH_OBJ = Path( cfg.MODEL_PATH )
 
 def resolve_mmproj_path( ) -> Path | None:
-	"""Resolves the explicitly configured Gemma 3 multimodal projector path.
+	"""Resolves the Gemma 3 vision projector.
 
 	Purpose:
-		Resolves only an explicitly configured multimodal projector so Bro cannot silently pair the
-		active Gemma model with an unrelated mmproj GGUF found in the same directory.
+		Checks the configured projector file for image analysis and PDF OCR.
 
 	Returns:
-		Path | None: Existing configured multimodal projector path when available.
+		Path | None: Projector file when present, otherwise None.
 	"""
-	configured = str( getattr( cfg, 'MMPROJ_PATH', '' ) or getattr(
-		cfg, 'MM_PROJ_PATH', '' ) or os.environ.get(
-		'BRO_MMPROJ_PATH', '' ) or os.environ.get( 'GEMMA_MMPROJ_PATH', '' ) ).strip( )
-	if not configured:
-		return None
-	configured_path = Path( configured )
-	return configured_path if configured_path.is_file( ) else None
+	projector_path = Path( cfg.MMPROJ_PATH )
+	return projector_path if projector_path.is_file( ) else None
 
 
 MMPROJ_PATH_OBJ = resolve_mmproj_path( )
@@ -1055,7 +1048,7 @@ def get_mode_prompt_category_policy( workflow: str ) -> List[ str ]:
 	if workflow_value == 'Document Q&A':
 		return DOCUMENT_PROMPT_CATEGORIES.copy( )
 	if workflow_value == 'Image to Text':
-		return VISION_PROMPT_CATEGORIES.copy( ) if vision_runtime_available( ) else [ ]
+		return VISION_PROMPT_CATEGORIES.copy( )
 	return TEXT_PROMPT_CATEGORIES.copy( )
 
 
@@ -1966,10 +1959,13 @@ def vision_runtime_issue( ) -> str:
 	Returns:
 		str: Actionable setup guidance or an empty string when all prerequisites are present.
 	"""
+	missing = [ ]
 	if not local_model_available( ):
-		return 'Set BRO_LLM_PATH to the Gemma 3 language model GGUF file.'
+		missing.append( f'Gemma 3 model file missing at `{MODEL_PATH_OBJ.absolute( )}`. Check BRO_LLM_PATH.' )
 	if MMPROJ_PATH_OBJ is None or not MMPROJ_PATH_OBJ.is_file( ):
-		return 'Set BRO_MMPROJ_PATH or GEMMA_MMPROJ_PATH to the matching Gemma 3 projector GGUF file.'
+		missing.append( f'Vision projector missing at `{Path( cfg.MMPROJ_PATH ).absolute( )}`. Check BRO_MMPROJ_PATH.' )
+	if missing:
+		return '\n\n'.join( missing )
 	try:
 		from llama_cpp.llama_chat_format import MTMDChatHandler
 		if MTMDChatHandler is None:
@@ -5371,12 +5367,12 @@ elif mode == 'Image to Text':
 				image_payloads.append( { 'name': uploaded_image.name, 'bytes': image_bytes,
 					'mime_type': mime_type } )
 				with preview_columns[ image_index % len( preview_columns ) ]:
-					st.image( image_bytes, caption=uploaded_image.name, use_container_width=True )
+					st.image( image_bytes, caption=uploaded_image.name, width='stretch' )
 		vision_question = st.text_area( label='Image Request', height=100,
 			placeholder='Optional question or instruction for the selected image task.',
 			key='vision_user_request' )
 		if st.button( label='Run Image Analysis', icon='🖼️', width='stretch',
-				key='vision_run_analysis', disabled=not bool( image_payloads ) ):
+				key='vision_run_analysis', disabled=bool( vision_issue ) or not image_payloads ):
 			with st.chat_message( 'assistant' ):
 				vision_output = st.empty( )
 				response = run_vision_turn( image_payloads=image_payloads, user_input=vision_question,
