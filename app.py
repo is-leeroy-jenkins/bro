@@ -88,7 +88,7 @@ def resolve_mmproj_path( ) -> Path | None:
 	if not configured:
 		return None
 	configured_path = Path( configured )
-	return configured_path if configured_path.exists( ) else None
+	return configured_path if configured_path.is_file( ) else None
 
 
 MMPROJ_PATH_OBJ = resolve_mmproj_path( )
@@ -104,7 +104,7 @@ def local_model_available( ) -> bool:
 		bool: Boolean result produced by the operation.
 	"""
 	try:
-		return MODEL_PATH_OBJ.exists( )
+		return MODEL_PATH_OBJ.is_file( )
 	except Exception as e:
 		exception = Error( e )
 		exception.module = 'app'
@@ -135,13 +135,16 @@ if 'max_tokens' not in st.session_state:
 	st.session_state[ 'max_tokens' ] = 0
 
 if 'temperature' not in st.session_state:
-	st.session_state[ 'temperature' ] = 0.0
+	st.session_state[ 'temperature' ] = 1.0
 
 if 'top_percent' not in st.session_state:
-	st.session_state[ 'top_percent' ] = 0.0
+	st.session_state[ 'top_percent' ] = 0.95
+
+if 'min_p' not in st.session_state:
+	st.session_state[ 'min_p' ] = 0.0
 
 if 'top_k' not in st.session_state:
-	st.session_state[ 'top_k' ] = 0
+	st.session_state[ 'top_k' ] = 64
 
 if 'frequency_penalty' not in st.session_state:
 	st.session_state[ 'frequency_penalty' ] = 0.0
@@ -150,10 +153,10 @@ if 'presense_penalty' not in st.session_state:
 	st.session_state[ 'presense_penalty' ] = 0.0
 
 if 'repeat_penalty' not in st.session_state:
-	st.session_state[ 'repeat_penalty' ] = 0.0
+	st.session_state[ 'repeat_penalty' ] = 1.0
 
 if 'repeat_window' not in st.session_state:
-	st.session_state[ 'repeat_window' ] = 0
+	st.session_state[ 'repeat_window' ] = 64
 
 if 'random_seed' not in st.session_state:
 	st.session_state[ 'random_seed' ] = 0
@@ -1534,7 +1537,103 @@ def get_runtime_llm( ) -> Llama:
 	return runtime_llm
 
 
-def build_chat_messages( user_input: str, preview: bool = False ) -> List[ Dict[ str, str ] ]:
+def fit_chat_context( runtime: Llama, messages: List[ Dict[ str, Any ] ], max_tokens: int, blocks: Optional[ List[ str ] ] = None, question: str = '' ) -> List[ Dict[ str, Any ] ]:
+	"""Fits a Gemma request into the loaded model's context window.
+
+	Purpose:
+		Reserves the reply before choosing the longest prefix of ranked evidence and then
+		the most recent complete conversation turns. Keeps instructions and the request intact.
+
+	Args:
+		runtime (Llama): Loaded GGUF runtime with its chat template and tokenizer.
+		messages (List[Dict[str, Any]]): Instructions, complete history pairs and current user input.
+		max_tokens (int): Positive response budget.
+		blocks (Optional[List[str]]): Ordered context excerpts. Defaults to no excerpts.
+		question (str): Document Q&A suffix requiring evidence. Defaults to an empty string.
+
+	Returns:
+		List[Dict[str, Any]]: Messages ready for inference without modifying session history.
+
+	Raises:
+		ValueError: The template is unavailable or required content exceeds the budget.
+	"""
+	try:
+		throw_if( 'runtime', runtime )
+		throw_if( 'messages', messages )
+		throw_if( 'max_tokens', max_tokens )
+		from llama_cpp.llama_chat_format import Jinja2ChatFormatter
+		window = runtime.n_ctx( )
+		if max_tokens <= 0 or max_tokens >= window:
+			raise ValueError( f'Max Tokens ({max_tokens}) must leave room for input in the {window}-token window.' )
+		template = runtime.metadata.get( 'tokenizer.chat_template' )
+		if not template:
+			raise ValueError( 'Use a Gemma 3 GGUF with tokenizer.chat_template metadata.' )
+		formatter = Jinja2ChatFormatter( template=template,
+			bos_token=runtime.detokenize( [ runtime.token_bos( ) ], special=True ).decode( 'utf-8' ),
+			eos_token=runtime.detokenize( [ runtime.token_eos( ) ], special=True ).decode( 'utf-8' ) )
+		has_system = messages[ 0 ][ 'role' ] == 'system'
+		instructions = messages[ 0 ][ 'content' ] if has_system else ''
+		history = messages[ 1 if has_system else 0 : -1 ]
+		request = messages[ -1 ][ 'content' ]
+		excerpts = blocks or [ ]
+		pairs = len( history ) // 2
+		total = len( excerpts ) + pairs
+		# Search ordered excerpts first, then complete history pairs from newest to oldest.
+		low = 1 if question or excerpts else 0
+		high = total
+		keep = total
+		best = [ ]
+		while low <= high:
+			selected = excerpts[ :keep ]
+			system = instructions
+			content = request
+			if question:
+				content = '\n\n'.join( [ request ] + selected + [ question ] )
+			elif selected:
+				system = '\n\n'.join( [ instructions ] + selected ).strip( )
+			candidate = [ { 'role': 'system', 'content': system } ] if system else [ ]
+			turns = max( 0, keep - len( excerpts ) )
+			if turns:
+				candidate.extend( history[ -2 * turns : ] )
+			candidate.append( { 'role': 'user', 'content': content } )
+			count_messages = candidate
+			image_tokens = 0
+			if isinstance( content, list ):
+				# Gemma 3 MTMD uses a fixed 256 embeddings per image and two boundary tokens.
+				parts = [ ]
+				for part in content:
+					if part[ 'type' ] == 'image_url':
+						parts.append( { 'type': 'text', 'text': '<start_of_image><end_of_image>' } )
+						image_tokens += 256
+					else:
+						parts.append( part )
+				count_messages = candidate[ :-1 ] + [ { 'role': 'user', 'content': parts } ]
+			rendered = formatter( messages=count_messages )
+			tokens = runtime.tokenize( rendered.prompt.encode( 'utf-8' ), special=True,
+				add_bos=bool( image_tokens ) or not rendered.added_special )
+			if len( tokens ) + image_tokens + max_tokens <= window:
+				best = candidate
+				if keep == total:
+					return best
+				low = keep + 1
+			else:
+				high = keep - 1
+			keep = (low + high) // 2
+		if not best:
+			raise ValueError( f'Required input exceeds {window - max_tokens} available tokens. '
+				'Increase Context Window, reduce Max Tokens or shorten the input.' )
+		st.warning( 'Older turns or lower-priority excerpts were omitted to reserve space for the response.' )
+		return best
+	except Exception as e:
+		exception = Error( e )
+		exception.module = 'app'
+		exception.cause = 'fit_chat_context'
+		exception.method = 'fit_chat_context( runtime, messages, max_tokens, blocks, question ) -> List[Dict[str, Any]]'
+		Logger( ).write( exception )
+		raise
+
+
+def build_chat_messages( user_input: str, preview: bool = False, runtime: Optional[ Llama ] = None, max_tokens: int = 1024 ) -> List[ Dict[ str, str ] ]:
 	"""Builds the chat-message sequence consumed by llama.cpp.
 
 	Purpose:
@@ -1545,6 +1644,8 @@ def build_chat_messages( user_input: str, preview: bool = False ) -> List[ Dict[
 	Args:
 		user_input (str): Current user request text.
 		preview (bool): Preview the most recent request without its answer. Defaults to False.
+		runtime (Optional[Llama]): Runtime for token budgeting. Defaults to an unbounded preview.
+		max_tokens (int): Reserved output tokens. Defaults to 1024.
 
 	Returns:
 		List[Dict[str, str]]: Ordered chat messages for Gemma 3 chat-template serialization.
@@ -1566,6 +1667,7 @@ def build_chat_messages( user_input: str, preview: bool = False ) -> List[ Dict[
 	if task_block:
 		system_parts.append( task_block )
 
+	context_blocks: List[ str ] = [ ]
 	if user_input and use_semantic and embedder is not None:
 		try:
 			with sqlite3.connect( cfg.DB_PATH ) as conn:
@@ -1582,19 +1684,21 @@ def build_chat_messages( user_input: str, preview: bool = False ) -> List[ Dict[
 					scored.append( (str( chunk or '' ), cosine_similarity( query_vector, stored_vector )) )
 				for chunk, _score in sorted( scored, key=lambda item: item[ 1 ], reverse=True )[ :semantic_top_k_value ]:
 					if chunk:
-						system_parts.append( f'Semantic Context:\n{chunk}' )
+						context_blocks.append( f'Semantic Context:\n{chunk}' )
 		except Exception as e:
 			exception = Error( e )
 			exception.module = 'app'
 			exception.cause = 'build_chat_messages'
-			exception.method = 'build_chat_messages( user_input: str ) -> List[Dict[str, str]]'
+			exception.method = 'build_chat_messages( user_input, preview, runtime, max_tokens ) -> List[Dict[str, str]]'
 			Logger( ).write( exception )
 
 	if use_document_context and isinstance( basic_docs, list ):
 		for document_text in basic_docs:
 			if document_text:
-				system_parts.append( f'Document Context:\n{document_text}' )
+				context_blocks.append( f'Document Context:\n{document_text}' )
 
+	if runtime is None:
+		system_parts.extend( context_blocks )
 	chat_messages: List[ Dict[ str, str ] ] = [ ]
 	if system_parts:
 		chat_messages.append( { 'role': 'system', 'content': '\n\n'.join( system_parts ).strip( ) } )
@@ -1635,6 +1739,8 @@ def build_chat_messages( user_input: str, preview: bool = False ) -> List[ Dict[
 
 	if user_input:
 		chat_messages.append( { 'role': 'user', 'content': user_input } )
+	if runtime is not None:
+		return fit_chat_context( runtime, chat_messages, max_tokens, context_blocks )
 	return chat_messages
 
 
@@ -1690,23 +1796,24 @@ def run_direct_llm_turn( system_instruction: str, user_input: str, temperature: 
 			messages.append( { 'role': 'system', 'content': str( system_instruction ).strip( ) } )
 		messages.append( { 'role': 'user', 'content': str( user_input ).strip( ) } )
 		generation_args: Dict[ str, Any ] = {
-			'messages': messages,
 			'max_tokens': int( max_tokens ) if int( max_tokens ) > 0 else 1024,
 			'temperature': float( temperature ),
 			'top_p': float( top_p ),
 			'repeat_penalty': float( repeat_penalty ),
 			'stream': stream
 		}
-		top_k_value = st.session_state.get( 'top_k', 0 )
+		top_k_value = st.session_state.get( 'top_k', 64 )
 		seed_value = st.session_state.get( 'random_seed', 0 )
 		frequency_penalty_value = float( st.session_state.get( 'frequency_penalty', 0.0 ) )
 		presence_penalty_value = float( st.session_state.get( 'presense_penalty', 0.0 ) )
 		generation_args[ 'top_k' ] = top_k_value
+		generation_args[ 'min_p' ] = st.session_state.get( 'min_p', 0.0 )
 		generation_args[ 'seed' ] = seed_value
 		if frequency_penalty_value > 0:
 			generation_args[ 'frequency_penalty' ] = frequency_penalty_value
 		if presence_penalty_value > 0:
 			generation_args[ 'presence_penalty' ] = presence_penalty_value
+		generation_args[ 'messages' ] = fit_chat_context( runtime_llm, messages, generation_args[ 'max_tokens' ] )
 		if response_format == 'JSON':
 			generation_args[ 'response_format' ] = { 'type': 'json_object' }
 		if not stream:
@@ -1770,12 +1877,12 @@ def run_llm_turn( user_input: str, temperature: float, top_p: float, repeat_pena
 
 	try:
 		runtime_llm = get_runtime_llm( )
-		chat_messages = build_chat_messages( str( user_input ).strip( ) )
 		max_token_value = int( max_tokens ) if int( max_tokens ) > 0 else 1024
+		chat_messages = build_chat_messages( str( user_input ).strip( ), runtime=runtime_llm, max_tokens=max_token_value )
 		temperature_value = float( temperature )
 		top_p_value = float( top_p )
 		repeat_penalty_value = float( repeat_penalty )
-		top_k_value = st.session_state.get( 'top_k', 0 )
+		top_k_value = st.session_state.get( 'top_k', 64 )
 		seed_value = st.session_state.get( 'random_seed', 0 )
 		frequency_penalty_value = float( st.session_state.get( 'frequency_penalty', 0.0 ) )
 		presence_penalty_value = float( st.session_state.get( 'presense_penalty', 0.0 ) )
@@ -1790,6 +1897,7 @@ def run_llm_turn( user_input: str, temperature: float, top_p: float, repeat_pena
 			'stream': stream
 		}
 		generation_args[ 'top_k' ] = top_k_value
+		generation_args[ 'min_p' ] = st.session_state.get( 'min_p', 0.0 )
 		generation_args[ 'seed' ] = seed_value
 		if frequency_penalty_value > 0:
 			generation_args[ 'frequency_penalty' ] = frequency_penalty_value
@@ -1836,23 +1944,38 @@ def run_llm_turn( user_input: str, temperature: float, top_p: float, repeat_pena
 		return ''
 
 
-def vision_runtime_available( ) -> bool:
-	"""Determines whether the configured Image-to-Text runtime is available.
+def vision_runtime_issue( ) -> str:
+	"""Explains missing Gemma 3 vision prerequisites.
 
 	Purpose:
-		Confirms model/projector files exist and the installed llama-cpp-python build exposes the MTMD
-		chat handler required by the configured Gemma 3 multimodal path.
+		Checks both configured files and the installed multimodal handler before loading the model.
 
 	Returns:
-		bool: True when the required local assets and MTMD handler are available.
+		str: Actionable setup guidance or an empty string when all prerequisites are present.
 	"""
-	if not local_model_available( ) or MMPROJ_PATH_OBJ is None or not MMPROJ_PATH_OBJ.exists( ):
-		return False
+	if not local_model_available( ):
+		return 'Set BRO_LLM_PATH to the Gemma 3 language model GGUF file.'
+	if MMPROJ_PATH_OBJ is None or not MMPROJ_PATH_OBJ.is_file( ):
+		return 'Set BRO_MMPROJ_PATH or GEMMA_MMPROJ_PATH to the matching Gemma 3 projector GGUF file.'
 	try:
 		from llama_cpp.llama_chat_format import MTMDChatHandler
-		return MTMDChatHandler is not None
-	except Exception:
-		return False
+		if MTMDChatHandler is None:
+			return 'Install llama-cpp-python >= 0.3.26 with MTMD support.'
+	except (ImportError, OSError) as error:
+		return f'Image to Text requires llama-cpp-python >= 0.3.26 with MTMD support. {error}'
+	return ''
+
+
+def vision_runtime_available( ) -> bool:
+	"""Checks vision availability.
+
+	Purpose:
+		Determines whether image requests and document OCR can use the local runtime.
+
+	Returns:
+		bool: True when the model, projector and handler are available.
+	"""
+	return not vision_runtime_issue( )
 
 
 @st.cache_resource
@@ -1880,7 +2003,7 @@ def load_vision_llm( ctx: int, threads: int, repeat_window: int, batch_size: int
 		from llama_cpp import Llama
 		from llama_cpp.llama_chat_format import MTMDChatHandler
 		projector_path = Path( mmproj_path )
-		if not local_model_available( ) or not projector_path.exists( ):
+		if not local_model_available( ) or not projector_path.is_file( ):
 			return None
 		ctx_value = int( ctx ) if int( ctx ) > 0 else int( cfg.DEFAULT_CTX )
 		thread_value = int( threads ) if int( threads ) > 0 else int( cfg.CORES )
@@ -1912,8 +2035,9 @@ def get_vision_runtime_llm( ) -> Any:
 	Returns:
 		Any: Loaded llama.cpp multimodal runtime.
 	"""
-	if not vision_runtime_available( ) or MMPROJ_PATH_OBJ is None:
-		raise RuntimeError( 'A compatible Gemma 3 mmproj GGUF file is required for Image-to-Text.' )
+	issue = vision_runtime_issue( )
+	if issue:
+		raise RuntimeError( issue )
 	ctx_value = int( st.session_state.get( 'context_window', cfg.DEFAULT_CTX ) or cfg.DEFAULT_CTX )
 	thread_value = int( st.session_state.get( 'cpu_threads', cfg.CORES ) or cfg.CORES )
 	repeat_window_value = st.session_state.get( 'repeat_window', 64 )
@@ -2044,19 +2168,20 @@ def run_vision_turn( image_payloads: List[ Dict[ str, Any ] ], user_input: str =
 			messages.append( { 'role': 'system', 'content': system_instructions } )
 		messages.append( { 'role': 'user', 'content': content_parts } )
 		generation_args: Dict[ str, Any ] = {
-			'messages': messages,
 			'max_tokens': int( st.session_state.get( 'max_tokens', 1024 ) or 1024 ),
-			'temperature': float( st.session_state.get( 'temperature', 0.0 ) ),
+			'temperature': float( st.session_state.get( 'temperature', 1.0 ) ),
 			'top_p': st.session_state.get( 'top_percent', 0.95 ),
-			'repeat_penalty': st.session_state.get( 'repeat_penalty', 1.1 ),
+			'repeat_penalty': st.session_state.get( 'repeat_penalty', 1.0 ),
 			'stream': bool( stream )
 		}
-		top_k_value = st.session_state.get( 'top_k', 0 )
+		top_k_value = st.session_state.get( 'top_k', 64 )
 		seed_value = st.session_state.get( 'random_seed', 0 )
 		generation_args[ 'top_k' ] = top_k_value
+		generation_args[ 'min_p' ] = st.session_state.get( 'min_p', 0.0 )
 		generation_args[ 'seed' ] = seed_value
 		generation_args[ 'presence_penalty' ] = float( st.session_state.get( 'presense_penalty', 0.0 ) )
 		generation_args[ 'frequency_penalty' ] = float( st.session_state.get( 'frequency_penalty', 0.0 ) )
+		generation_args[ 'messages' ] = fit_chat_context( runtime_llm, messages, generation_args[ 'max_tokens' ] )
 		vision_format = str( response_format_override or
 			st.session_state.get( 'vision_response_format', 'Plain Text' ) )
 		if vision_format == 'JSON':
@@ -2175,9 +2300,9 @@ Write only the system prompt text. Do not add explanation.'''.strip( )
 	return run_direct_llm_turn(
 		system_instruction='Generate only the requested reusable system prompt. Do not use unrelated conversation context.',
 		user_input=prompt,
-		temperature=float( st.session_state.get( 'temperature', 0.2 ) ),
+		temperature=float( st.session_state.get( 'temperature', 1.0 ) ),
 		top_p=float( st.session_state.get( 'top_percent', 0.95 ) ),
-		repeat_penalty=float( st.session_state.get( 'repeat_penalty', 1.05 ) ),
+		repeat_penalty=float( st.session_state.get( 'repeat_penalty', 1.0 ) ),
 		max_tokens=512,
 		stream=False,
 		output=None,
@@ -4014,14 +4139,14 @@ def route_document_query( prompt: str ) -> str:
 		k=int( st.session_state.get( 'retrieval_k', 6 ) ) )
 	
 	if not user_input:
-		user_input = (prompt or '').strip( )
+		return ''
 	
 	return run_direct_llm_turn(
 		system_instruction=get_effective_system_instructions( ),
 		user_input=user_input,
-		temperature=float( st.session_state.get( 'temperature', 0.0 ) ),
+		temperature=float( st.session_state.get( 'temperature', 1.0 ) ),
 		top_p=float( st.session_state.get( 'top_percent', 0.95 ) ),
-		repeat_penalty=float( st.session_state.get( 'repeat_penalty', 1.1 ) ),
+		repeat_penalty=float( st.session_state.get( 'repeat_penalty', 1.0 ) ),
 		max_tokens=int( st.session_state.get( 'max_tokens', 1024 ) ) or 1024,
 		stream=False,
 		output=None,
@@ -4458,24 +4583,22 @@ def build_docqna_input( user_query: str, k: int = None ) -> str:
 	else:
 		context_blocks.extend( semantic_blocks )
 	
-	context = '\n\n'.join( context_blocks ).strip( )
-	active_doc_names = get_docqna_names( )
-	prompt_parts: List[ str ] = [ ]
-	if doc_instruction_block:
-		prompt_parts.append( doc_instruction_block )
-	
-	prompt_parts.append( f'Active Documents:\n{active_doc_names}' )
-	
-	if context:
-		prompt_parts.append(
-			'Use the following retrieved document excerpts as the evidence base for your answer.\n\n'
-			f'{context}' )
-	else:
+	if not context_blocks:
 		st.warning( 'Load an active document with retrievable text or supply semantic context.' )
 		return ''
-	
-	prompt_parts.append( f'User Request:\n{user_query}\n\nAnswer:' )
-	return '\n\n'.join( prompt_parts ).strip( )
+	prompt_parts = [ doc_instruction_block ] if doc_instruction_block else [ ]
+	prompt_parts.append( f'Active Documents:\n{get_docqna_names( )}' )
+	prompt_parts.append( 'Use the following retrieved document excerpts as the evidence base for your answer.' )
+	system = get_effective_system_instructions( )
+	messages = [ { 'role': 'system', 'content': system } ] if system else [ ]
+	messages.append( { 'role': 'user', 'content': '\n\n'.join( prompt_parts ) } )
+	try:
+		fitted = fit_chat_context( get_runtime_llm( ), messages, st.session_state.get( 'max_tokens' ) or 1024,
+			context_blocks, f'User Request:\n{user_query}\n\nAnswer:' )
+		return fitted[ -1 ][ 'content' ]
+	except Exception as e:
+		st.error( f'Document Q&A failed: {e}' )
+		return ''
 
 # ------------ SEMANTIC SEARCH UTLITIES -------------------
 
@@ -4811,7 +4934,9 @@ with st.sidebar:
 		mode = st.radio( label='Select', options=mode_options, index=0 )
 
 # Preserve shared settings when a mode stops rendering their widgets.
-for shared_key in ( 'use_semantic', 'use_document_context', 'docqna_include_semantic_context',
+for shared_key in ( 'temperature', 'top_percent', 'min_p', 'top_k', 'repeat_penalty', 'repeat_window',
+	'presense_penalty', 'frequency_penalty', 'random_seed', 'max_tokens', 'context_window',
+	'use_semantic', 'use_document_context', 'docqna_include_semantic_context',
 	'semantic_top_k', 'semantic_min_similarity', 'semantic_query_text', 'response_language',
 	'response_format', 'task_preset', 'system_instructions', 'use_chat_history' ):
 	if shared_key in st.session_state:
@@ -4823,14 +4948,14 @@ for shared_key in ( 'use_semantic', 'use_document_context', 'docqna_include_sema
 if mode == 'Text Generation':
 	messages = st.session_state.get( 'messages', [ ] )
 	max_tokens = st.session_state.get( 'max_tokens', 0 )
-	top_percent = st.session_state.get( 'top_percent', 0.0 )
-	top_k = st.session_state.get( 'top_k', 0 )
-	temperature = st.session_state.get( 'temperature', 0.0 )
+	top_percent = st.session_state.get( 'top_percent', 0.95 )
+	top_k = st.session_state.get( 'top_k', 64 )
+	temperature = st.session_state.get( 'temperature', 1.0 )
 	is_grounded = st.session_state.get( 'is_grounded', False )
 	frequency_penalty = st.session_state.get( 'frequency_penalty', 0.0 )
 	presense_penalty = st.session_state.get( 'presense_penalty', 0.0 )
-	repeat_penalty = st.session_state.get( 'repeat_penalty', 0.0 )
-	repeat_window = st.session_state.get( 'repeat_window', 0.0 )
+	repeat_penalty = st.session_state.get( 'repeat_penalty', 1.0 )
+	repeat_window = st.session_state.get( 'repeat_window', 64 )
 	cpu_threads = st.session_state.get( 'cpu_threads', cfg.CORES )
 	context_window = st.session_state.get( 'context_window', cfg.DEFAULT_CTX )
 	left, center, right = st.columns( [ 0.025, 0.95, 0.025 ] )
@@ -5008,19 +5133,21 @@ if mode == 'Text Generation':
 					[ 0.2, 0.2, 0.2, 0.2, 0.2 ], border=True, gap='medium' )
 				with inf_c1:
 					st.slider( label='Temperature', min_value=0.0, max_value=1.0,
-						key='temperature', help=cfg.TEMPERATURE )
+						key='temperature', help='Higher values increase sampling variation. Zero selects greedy decoding.' )
 				with inf_c2:
 					st.slider( label='Top-P', min_value=0.0, max_value=1.0, step=0.01,
 						key='top_percent', help=cfg.TOP_P )
+					st.slider( label='Min-P', min_value=0.0, max_value=1.0, step=0.01,
+						key='min_p', help='Minimum probability relative to the most likely token. Zero disables Min-P.' )
 				with inf_c3:
-					st.slider( label='Top-K', min_value=0, max_value=50, step=1,
-						key='top_k', help=cfg.TOP_K )
+					st.slider( label='Top-K', min_value=0, max_value=128, step=1,
+						key='top_k', help='Keep up to this many likely tokens. Zero disables Top-K filtering.' )
 				with inf_c4:
-					st.slider( label='Repeat Penalty', min_value=0.0, max_value=2.0, step=0.05,
-						key='repeat_penalty', help=cfg.REPEAT_PENALTY )
+					st.slider( label='Repeat Penalty', min_value=0.05, max_value=2.0, step=0.05,
+						key='repeat_penalty', help='Values above 1.0 discourage repetition. 1.0 is neutral.' )
 				with inf_c5:
 					st.slider( label='Repeat Window', min_value=0, max_value=1024, step=16,
-						key='repeat_window', help=cfg.REPEAT_WINDOW )
+						key='repeat_window', help='Number of recent tokens checked for repetition.' )
 				inf_c6, inf_c7, inf_c8, inf_c9 = st.columns(
 					[ 0.25, 0.25, 0.25, 0.25 ], border=True, gap='medium' )
 				with inf_c6:
@@ -5034,9 +5161,9 @@ if mode == 'Text Generation':
 						key='random_seed', help=cfg.SEED )
 				with inf_c9:
 					st.slider( label='Max Tokens', min_value=0, max_value=8192, step=128,
-						key='max_tokens', help=cfg.MAX_TOKENS )
+						key='max_tokens', help='Reserve this many response tokens. Zero selects 1,024.' )
 				if st.button( label='Reset', key='probability_controls_reset', width='stretch', icon='🔄' ):
-					for key in [ 'temperature', 'top_percent', 'top_k', 'repeat_penalty', 'repeat_window',
+					for key in [ 'temperature', 'top_percent', 'min_p', 'top_k', 'repeat_penalty', 'repeat_window',
 							'presense_penalty', 'frequency_penalty', 'random_seed', 'max_tokens' ]:
 						if key in st.session_state:
 							del st.session_state[ key ]
@@ -5047,7 +5174,7 @@ if mode == 'Text Generation':
 					[ 0.2, 0.2, 0.2, 0.2, 0.2 ], border=True, gap='medium' )
 				with ctx_c1:
 					st.slider( label='Context Window', min_value=0, max_value=131072, step=512,
-						key='context_window', help=cfg.CONTEXT_WINDOW )
+						key='context_window', help=f'Input plus response tokens. Zero selects {cfg.DEFAULT_CTX:,}.' )
 				with ctx_c2:
 					st.toggle( label='Use Conversation History',
 						value=bool( st.session_state.get( 'use_chat_history', True ) ), key='use_chat_history' )
@@ -5109,9 +5236,9 @@ if mode == 'Text Generation':
 			with st.chat_message( 'assistant' ):
 				out = st.empty( )
 				buf = run_llm_turn( user_input=user_input,
-					temperature=float( st.session_state.get( 'temperature', 0.0 ) ),
+					temperature=float( st.session_state.get( 'temperature', 1.0 ) ),
 					top_p=float( st.session_state.get( 'top_percent', 0.95 ) ),
-					repeat_penalty=float( st.session_state.get( 'repeat_penalty', 1.1 ) ),
+					repeat_penalty=float( st.session_state.get( 'repeat_penalty', 1.0 ) ),
 					max_tokens=int( st.session_state.get( 'max_tokens', 1024 ) ) or 1024,
 					stream=True, output=out )
 			
@@ -5134,10 +5261,9 @@ elif mode == 'Image to Text':
 	with center:
 		st.subheader( '🖼️ Image to Text' )
 		st.divider( )
-		if not vision_runtime_available( ):
-			st.warning( 'Image-to-Text requires an explicitly configured compatible Gemma 3 mmproj GGUF file. Configure '
-				'cfg.MMPROJ_PATH / cfg.MM_PROJ_PATH, BRO_MMPROJ_PATH, GEMMA_MMPROJ_PATH, or place '
-				'cfg.MMPROJ_PATH, cfg.MM_PROJ_PATH, BRO_MMPROJ_PATH, or GEMMA_MMPROJ_PATH.' )
+		vision_issue = vision_runtime_issue( )
+		if vision_issue:
+			st.warning( vision_issue )
 
 		with st.expander( label='Mind Controls', icon='🧠', expanded=False ):
 			with st.expander( label='Vision Controls', icon='👁️', expanded=False ):
@@ -5173,18 +5299,20 @@ elif mode == 'Image to Text':
 					[ 0.2, 0.2, 0.2, 0.2, 0.2 ], border=True, gap='medium' )
 				with inf_c1:
 					st.slider( label='Temperature', min_value=0.0, max_value=1.0, key='temperature',
-						help=cfg.TEMPERATURE )
+						help='Higher values increase sampling variation. Zero selects greedy decoding.' )
 				with inf_c2:
 					st.slider( label='Top-P', min_value=0.0, max_value=1.0, step=0.01,
 						key='top_percent', help=cfg.TOP_P )
+					st.slider( label='Min-P', min_value=0.0, max_value=1.0, step=0.01,
+						key='min_p', help='Minimum probability relative to the most likely token. Zero disables Min-P.' )
 				with inf_c3:
-					st.slider( label='Top-K', min_value=0, max_value=50, step=1, key='top_k', help=cfg.TOP_K )
+					st.slider( label='Top-K', min_value=0, max_value=128, step=1, key='top_k', help='Keep up to this many likely tokens. Zero disables Top-K filtering.' )
 				with inf_c4:
-					st.slider( label='Repeat Penalty', min_value=0.0, max_value=2.0, step=0.05,
-						key='repeat_penalty', help=cfg.REPEAT_PENALTY )
+					st.slider( label='Repeat Penalty', min_value=0.05, max_value=2.0, step=0.05,
+						key='repeat_penalty', help='Values above 1.0 discourage repetition. 1.0 is neutral.' )
 				with inf_c5:
 					st.slider( label='Repeat Window', min_value=0, max_value=1024, step=16,
-						key='repeat_window', help=cfg.REPEAT_WINDOW )
+						key='repeat_window', help='Number of recent tokens checked for repetition.' )
 				inf_c6, inf_c7, inf_c8, inf_c9 = st.columns(
 					[ 0.25, 0.25, 0.25, 0.25 ], border=True, gap='medium' )
 				with inf_c6:
@@ -5198,9 +5326,9 @@ elif mode == 'Image to Text':
 						key='random_seed', help=cfg.SEED )
 				with inf_c9:
 					st.slider( label='Max Tokens', min_value=0, max_value=8192, step=128,
-						key='max_tokens', help=cfg.MAX_TOKENS )
+						key='max_tokens', help='Reserve this many response tokens. Zero selects 1,024.' )
 				if st.button( label='Reset', key='vision_inference_reset', width='stretch', icon='🔄' ):
-					for key in [ 'temperature', 'top_percent', 'top_k', 'repeat_penalty', 'repeat_window',
+					for key in [ 'temperature', 'top_percent', 'min_p', 'top_k', 'repeat_penalty', 'repeat_window',
 							'presense_penalty', 'frequency_penalty', 'random_seed', 'max_tokens' ]:
 						if key in st.session_state:
 							del st.session_state[ key ]
@@ -5211,7 +5339,7 @@ elif mode == 'Image to Text':
 					[ 0.25, 0.25, 0.25, 0.25 ], border=True, gap='medium' )
 				with run_c1:
 					st.slider( label='Context Window', min_value=0, max_value=131072, step=512,
-						key='context_window', help=cfg.CONTEXT_WINDOW )
+						key='context_window', help=f'Input plus response tokens. Zero selects {cfg.DEFAULT_CTX:,}.' )
 				with run_c2:
 					st.slider( label='CPU Threads', min_value=1, max_value=max( 1, cfg.CORES ), step=1,
 						key='cpu_threads', help=cfg.CPU_CORES )
@@ -5265,13 +5393,13 @@ elif mode == 'Document Q&A':
 	active_docs = st.session_state.get( 'active_docs', [ ] )
 	doc_bytes = st.session_state.get( 'doc_bytes', { } )
 	max_tokens = st.session_state.get( 'max_tokens', 0 )
-	top_percent = st.session_state.get( 'top_percent', 0.0 )
-	top_k = st.session_state.get( 'top_k', 0 )
-	temperature = st.session_state.get( 'temperature', 0.0 )
+	top_percent = st.session_state.get( 'top_percent', 0.95 )
+	top_k = st.session_state.get( 'top_k', 64 )
+	temperature = st.session_state.get( 'temperature', 1.0 )
 	frequency_penalty = st.session_state.get( 'frequency_penalty', 0.0 )
 	presense_penalty = st.session_state.get( 'presense_penalty', 0.0 )
-	repeat_penalty = st.session_state.get( 'repeat_penalty', 0.0 )
-	repeat_window = st.session_state.get( 'repeat_window', 0.0 )
+	repeat_penalty = st.session_state.get( 'repeat_penalty', 1.0 )
+	repeat_window = st.session_state.get( 'repeat_window', 64 )
 	cpu_threads = st.session_state.get( 'cpu_threads', cfg.CORES )
 	context_window = st.session_state.get( 'context_window', cfg.DEFAULT_CTX )
 	
@@ -5456,18 +5584,20 @@ elif mode == 'Document Q&A':
 					[ 0.2, 0.2, 0.2, 0.2, 0.2 ], border=True, gap='medium' )
 				with inf_c1:
 					st.slider( label='Temperature', min_value=0.0, max_value=1.0, key='temperature',
-						help=cfg.TEMPERATURE )
+						help='Higher values increase sampling variation. Zero selects greedy decoding.' )
 				with inf_c2:
 					st.slider( label='Top-P', min_value=0.0, max_value=1.0, step=0.01,
 						key='top_percent', help=cfg.TOP_P )
+					st.slider( label='Min-P', min_value=0.0, max_value=1.0, step=0.01,
+						key='min_p', help='Minimum probability relative to the most likely token. Zero disables Min-P.' )
 				with inf_c3:
-					st.slider( label='Top-K', min_value=0, max_value=50, step=1, key='top_k', help=cfg.TOP_K )
+					st.slider( label='Top-K', min_value=0, max_value=128, step=1, key='top_k', help='Keep up to this many likely tokens. Zero disables Top-K filtering.' )
 				with inf_c4:
-					st.slider( label='Repeat Penalty', min_value=0.0, max_value=2.0, step=0.05,
-						key='repeat_penalty', help=cfg.REPEAT_PENALTY )
+					st.slider( label='Repeat Penalty', min_value=0.05, max_value=2.0, step=0.05,
+						key='repeat_penalty', help='Values above 1.0 discourage repetition. 1.0 is neutral.' )
 				with inf_c5:
 					st.slider( label='Repeat Window', min_value=0, max_value=1024, step=16,
-						key='repeat_window', help=cfg.REPEAT_WINDOW )
+						key='repeat_window', help='Number of recent tokens checked for repetition.' )
 				inf_c6, inf_c7, inf_c8, inf_c9 = st.columns(
 					[ 0.25, 0.25, 0.25, 0.25 ], border=True, gap='medium' )
 				with inf_c6:
@@ -5481,9 +5611,9 @@ elif mode == 'Document Q&A':
 						key='random_seed', help=cfg.SEED )
 				with inf_c9:
 					st.slider( label='Max Tokens', min_value=0, max_value=8192, step=128,
-						key='max_tokens', help=cfg.MAX_TOKENS )
+						key='max_tokens', help='Reserve this many response tokens. Zero selects 1,024.' )
 				if st.button( label='Reset', key='doc_probability_controls_reset', width='stretch', icon='🔄' ):
-					for key in [ 'temperature', 'top_percent', 'top_k', 'repeat_penalty', 'repeat_window',
+					for key in [ 'temperature', 'top_percent', 'min_p', 'top_k', 'repeat_penalty', 'repeat_window',
 							'presense_penalty', 'frequency_penalty', 'random_seed', 'max_tokens' ]:
 						if key in st.session_state:
 							del st.session_state[ key ]
@@ -5493,7 +5623,7 @@ elif mode == 'Document Q&A':
 				ctx_c1, ctx_c2, ctx_c3 = st.columns( [ 0.34, 0.33, 0.33 ], border=True, gap='medium' )
 				with ctx_c1:
 					st.slider( label='Context Window', min_value=0, max_value=131072, step=512,
-						key='context_window', help=cfg.CONTEXT_WINDOW )
+						key='context_window', help=f'Input plus response tokens. Zero selects {cfg.DEFAULT_CTX:,}.' )
 				with ctx_c2:
 					st.toggle( label='Include Semantic Context',
 						value=bool( st.session_state.get( 'docqna_include_semantic_context', True ) ),
@@ -5646,9 +5776,9 @@ elif mode == 'Document Q&A':
 				with st.chat_message( 'assistant' ):
 					out = st.empty( )
 					response = run_direct_llm_turn( system_instruction=get_effective_system_instructions( ), user_input=doc_user_input,
-						temperature=float( st.session_state.get( 'temperature', 0.0 ) ),
+						temperature=float( st.session_state.get( 'temperature', 1.0 ) ),
 						top_p=float( st.session_state.get( 'top_percent', 0.95 ) ),
-						repeat_penalty=float( st.session_state.get( 'repeat_penalty', 1.1 ) ),
+						repeat_penalty=float( st.session_state.get( 'repeat_penalty', 1.0 ) ),
 						max_tokens=int( st.session_state.get( 'max_tokens', 1024 ) ) or 1024,
 						stream=True, output=out, response_format=str( st.session_state.get( 'response_format', 'Markdown' ) ) )
 
@@ -6828,6 +6958,7 @@ if mode_value:
 
 temperature = st.session_state.get( 'temperature' )
 top_p = st.session_state.get( 'top_percent' )
+min_p = st.session_state.get( 'min_p' )
 top_k = st.session_state.get( 'top_k' )
 frequency = st.session_state.get( 'frequency_penalty' )
 presense = st.session_state.get( 'presense_penalty' )
@@ -6847,6 +6978,9 @@ if temperature is not None:
 
 if top_p is not None:
 	right_parts.append( f'Top-P: {float( top_p ):0.2f}' )
+
+if min_p is not None:
+	right_parts.append( f'Min-P: {min_p:0.2f}' )
 
 if top_k is not None:
 	right_parts.append( f'Top-K: {int( top_k )}' )

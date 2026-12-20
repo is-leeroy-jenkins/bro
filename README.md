@@ -231,11 +231,8 @@ python -m pip install -r requirements.txt
 
 ### Text Runtime
 
-Download the Gemma 3 4B IT GGUF used by your local configuration and set `cfg.MODEL_PATH` to that
-file.
-
-Example environment-variable pattern when `config.py` resolves the model path from an environment
-variable:
+Choose a language model from the [Unsloth Gemma 3 4B IT GGUF files](https://huggingface.co/unsloth/gemma-3-4b-it-GGUF/tree/main).
+Set `BRO_LLM_PATH` before starting Streamlit. The GGUF must include its chat template.
 
 ```powershell
 $env:BRO_LLM_PATH="C:\Users\you\models\gemma-3-4b-it-Q4_K_M.gguf"
@@ -245,7 +242,8 @@ Bro checks the configured path before attempting model initialization.
 
 ### Image-to-Text / Vision Runtime
 
-Vision requires a **matching multimodal projector GGUF** in addition to the language-model GGUF.
+Vision requires a **matching multimodal projector GGUF** from the same repository and a
+`llama-cpp-python>=0.3.26` build with MTMD support. The projector is optional for text generation.
 
 Bro resolves the projector in this order:
 
@@ -256,7 +254,7 @@ Bro resolves the projector in this order:
 Example:
 
 ```powershell
-$env:BRO_MMPROJ_PATH="C:\Users\you\models\mmproj-gemma-3-4b-it-f16.gguf"
+$env:BRO_MMPROJ_PATH="C:\Users\you\models\mmproj-F16.gguf"
 ```
 
 If no compatible projector is explicitly configured, text functionality remains available and
@@ -415,6 +413,7 @@ Code
 
 - Temperature
 - Top-P
+- Min-P
 - Top-K
 - Repeat Penalty
 - Repeat Window
@@ -436,8 +435,19 @@ These values feed the shared llama.cpp generation path. Max Tokens is exposed up
 - Use Semantic Context
 - Use Grounding
 
-The context control permits values up to 131,072 tokens; practical limits depend on available
-memory and GGUF/runtime configuration.
+Text Generation, Image to Text and Document Q&A share the [Gemma 3 sampling defaults](https://unsloth.ai/docs/models/gemma-3-how-to-run-and-fine-tune).
+Temperature starts at 1.0, Top-P at 0.95, Top-K at 64 and Min-P at 0.0. The repeat penalty
+starts at 1.0 (neutral) with a 64-token window. Generation Top-K ranges from 0 to 128
+and is independent of the number of passages retrieved by Semantic Search.
+
+Context Window supports up to 131,072 tokens, subject to available memory. Zero selects
+the configured default of 4,096. Max Tokens set to zero reserves 1,024 response tokens.
+Bro counts the rendered chat template with the loaded tokenizer and budgets 256 image
+embeddings per image plus boundaries for the standard Gemma 3 4B projector.
+When space is limited, Bro omits older conversation pairs first, then lower-priority
+excerpts in the selected order. Stored history and source documents remain intact.
+If the instructions, request, selected images or first required excerpt cannot fit,
+shorten the input, reduce Max Tokens or increase Context Window.
 
 ### ⚙️ Runtime Settings
 
@@ -508,6 +518,7 @@ Vision uses the same generation settings as the text runtime:
 
 - Temperature
 - Top-P
+- Min-P
 - Top-K
 - Repeat Penalty
 - Repeat Window
@@ -845,7 +856,7 @@ depends on the following packages or standard-library modules.
 | hashlib | Standard library | Stable document/image fingerprints. | Retrieval / governance |
 | re | Standard library | Prompt conversion, text normalization, identifier/query guards. | Utilities / data management |
 
-A recent `llama-cpp-python` build with Gemma 3 multimodal/MTMD support is required for the
+A `llama-cpp-python>=0.3.26` build with Gemma 3 multimodal/MTMD support is required for the
 Image-to-Text path.
 
 ## 🔒 Privacy & Design Philosophy
