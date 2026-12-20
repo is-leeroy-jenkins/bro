@@ -5632,13 +5632,18 @@ elif mode == 'Document Q&A':
 				
 				index_status = st.empty( )
 				if bool( st.session_state.get( 'show_ocr_status', True ) ):
-					st.caption( f'OCR Enabled: {bool( st.session_state.get( "ocr_enabled", False ) )} '
+					st.caption(
+						f'OCR Enabled: {bool( st.session_state.get( "ocr_enabled", False ) )} '
 						f'| Vision Runtime: {vision_runtime_available( )} '
-						f'| OCR Page Limit: {str( st.session_state.get( "ocr_page_limit", "5 Pages" ) )}' )
+						f'| OCR Page Limit: '
+						f'{str( st.session_state.get( "ocr_page_limit", "5 Pages" ) )}' )
 				if bool( st.session_state.get( 'show_runtime_metadata', False ) ):
-					st.caption( f'Context Window: {int( st.session_state.get( "context_window", cfg.DEFAULT_CTX ) or cfg.DEFAULT_CTX )} '
+					st.caption(
+						f'Context Window: '
+						f'{int( st.session_state.get( "context_window", cfg.DEFAULT_CTX ) or cfg.DEFAULT_CTX )} '
 						f'| CPU Threads: {int( st.session_state.get( "cpu_threads", cfg.CORES ) or cfg.CORES )} '
-						f'| Retrieval Backend: {str( st.session_state.get( "retrieval_backend", "Automatic" ) )}' )
+						f'| Retrieval Backend: '
+						f'{str( st.session_state.get( "retrieval_backend", "Automatic" ) )}' )
 			
 			with doc_right:
 				if st.session_state.get( 'active_docs' ):
@@ -5804,7 +5809,8 @@ elif mode == 'Semantic Search':
 				else:
 					st.info( 'Upload one or more files before building the index.' )
 			
-			if st.button( label='Reset', key='semantic_index_builder_reset', width='stretch', icon='🔄' ):
+			if st.button( label='Reset', key='semantic_index_builder_reset',
+					width='stretch', icon='🔄' ):
 				for key in [ 'semantic_chunk_size', 'semantic_chunk_overlap', 'semantic_clear_existing',
 						'semantic_append_existing', 'semantic_show_diagnostics' ]:
 					if key in st.session_state:
