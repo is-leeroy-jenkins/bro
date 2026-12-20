@@ -194,14 +194,14 @@ LOG_FILE: str = get_text( 'LOG_FILE', 'Exceptions' )
 
 # ---------- DEFINITIONS -------------------
 
-BRO_LLM_PATH = os.getenv( 'BRO_LLM_PATH' )
-BRO_MMPROJ_PATH = os.getenv( 'BRO_MMPROJ_PATH' )
+BRO_LLM_PATH = os.getenv( 'BRO_LLM_PATH' ) or r'C:\Users\terry\source\llm\lms\leeroy-jankins\bro\gemma-3-4b-it-Q4_K_M.gguf'
+BRO_MMPROJ_PATH = os.getenv( 'BRO_MMPROJ_PATH' ) or r'C:\Users\terry\source\llm\lms\leeroy-jankins\bro\mmproj-F16.gguf'
 BLUE_DIVIDER = "<div style='height:2px;align:left;background:#0078FC;margin:20px 0 20px 0;'></div>"
 APP_TITLE = 'Bro'
 APP_SUBTITLE = 'Local AI based on Gemma 3'
 DB_PATH = 'stores/sqlite/bro.db'
-MODEL_PATH = BRO_LLM_PATH or r'C:\Users\terry\source\llm\lms\leeroy-jankins\bro\gemma-3-4b-it-Q4_K_M.gguf'
-MM_PROJ_PATH = BRO_MMPROJ_PATH or os.getenv( 'GEMMA_MMPROJ_PATH' )
+MODEL_PATH = BRO_LLM_PATH
+MM_PROJ_PATH = BRO_MMPROJ_PATH
 MMPROJ_PATH = MM_PROJ_PATH or str( Path( MODEL_PATH ).parent / 'mmproj-F16.gguf' )
 DEFAULT_CTX = 4096
 CORES = multiprocessing.cpu_count( )

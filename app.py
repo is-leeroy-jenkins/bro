@@ -70,7 +70,7 @@ except ImportError:
 # ==============================================================================
 # Model Path Resolution
 # ==============================================================================
-MODEL_PATH_OBJ = Path( cfg.MODEL_PATH )
+MODEL_PATH_OBJ = Path( cfg.BRO_LLM_PATH )
 
 def resolve_mmproj_path( ) -> Path | None:
 	"""Resolves the Gemma 3 vision projector.
@@ -81,14 +81,15 @@ def resolve_mmproj_path( ) -> Path | None:
 	Returns:
 		Path | None: Projector file when present, otherwise None.
 	"""
-	projector_path = Path( cfg.MMPROJ_PATH )
+	projector_path = Path( cfg.BRO_MMPROJ_PATH )
 	return projector_path if projector_path.is_file( ) else None
 
 
 MMPROJ_PATH_OBJ = resolve_mmproj_path( )
 
 def local_model_available( ) -> bool:
-	"""Determines whether the configured local GGUF model path resolves to an existing model file before runtime loading is attempted.
+	"""Determines whether the configured local GGUF model path resolves to an existing model
+	file before runtime loading is attempted.
 
 	Purpose:
 		Determines whether the configured local GGUF model path resolves to an existing
@@ -146,7 +147,6 @@ if 'frequency_penalty' not in st.session_state:
 if 'presense_penalty' not in st.session_state:
 	st.session_state[ 'presense_penalty' ] = 0.0
 
-# Sessions opened before the slider minimum changed can retain the former default.
 if 'repeat_penalty' not in st.session_state or st.session_state[ 'repeat_penalty' ] == 0.0:
 	st.session_state[ 'repeat_penalty' ] = 1.0
 
@@ -796,49 +796,25 @@ def clear_history( ) -> None:
 
 # -------- PROMPT ENGINEERING UTILITIES ----------------
 
-PROMPT_CATEGORY_OPTIONS: List[ str ] = [
-	'Business / Finance / Marketing',
-	'Compliance / Legal / Budget',
-	'Data Analytics & Governance',
-	'Instruction/ Training / Planning',
-	'Prompt Engineering',
-	'Research / Academic',
-	'Software Engineering',
-	'Writing / Administrative',
-	'Image Analysis',
-	'Image Editing',
-	'Image Generation',
-	'Speech API',
-	'Transcription API',
-	'Translation API'
-]
+PROMPT_CATEGORY_OPTIONS: List[ str ] = [ 'Business / Finance / Marketing',
+	'Compliance / Legal / Budget', 'Data Analytics & Governance',
+	'Instruction/ Training / Planning', 'Prompt Engineering', 'Research / Academic',
+	'Software Engineering', 'Writing / Administrative', 'Image Analysis', 'Image Editing',
+	'Image Generation', 'Speech API', 'Transcription API', 'Translation API' ]
 
-TEXT_PROMPT_CATEGORIES: List[ str ] = [
-	'Writing / Administrative',
-	'Research / Academic',
-	'Data Analytics & Governance',
-	'Software Engineering',
-	'Business / Finance / Marketing',
-	'Compliance / Legal / Budget',
-	'Prompt Engineering',
-	'Instruction/ Training / Planning'
-]
+TEXT_PROMPT_CATEGORIES: List[ str ] = [ 'Writing / Administrative', 'Research / Academic',
+	'Data Analytics & Governance', 'Software Engineering', 'Business / Finance / Marketing',
+	'Compliance / Legal / Budget', 'Prompt Engineering', 'Instruction/ Training / Planning' ]
 
-DOCUMENT_PROMPT_CATEGORIES: List[ str ] = [
-	'Research / Academic',
-	'Data Analytics & Governance',
-	'Business / Finance / Marketing',
-	'Compliance / Legal / Budget',
-	'Instruction/ Training / Planning',
-	'Writing / Administrative'
-]
+DOCUMENT_PROMPT_CATEGORIES: List[ str ] = [ 'Research / Academic', 'Data Analytics & Governance',
+	'Business / Finance / Marketing', 'Compliance / Legal / Budget',
+	'Instruction/ Training / Planning', 'Writing / Administrative' ]
 
 VISION_PROMPT_CATEGORIES: List[ str ] = [ 'Image Analysis' ]
 
-PROMPT_TASK_OPTIONS: List[ str ] = [
-	'Chat', 'Analysis', 'Reasoning', 'Coding', 'Writing', 'Editing', 'Summarization',
-	'Extraction', 'Classification', 'Translation', 'Comparison', 'Structured Output'
-]
+PROMPT_TASK_OPTIONS: List[ str ] = [ 'Chat', 'Analysis', 'Reasoning', 'Coding', 'Writing',
+	'Editing', 'Summarization', 'Extraction', 'Classification', 'Translation', 'Comparison',
+	'Structured Output' ]
 
 RESPONSE_FORMAT_HELP = ( 'JSON uses a grammar and requires a complete object. Other formats are '
 	'requested through instructions and may need review.' )
@@ -853,65 +829,51 @@ FORMAT_INSTRUCTIONS: Dict[ str, str ] = {
 	'XML': 'Return one well-formed XML document without commentary or code fences.',
 	'YAML': 'Return valid YAML without commentary or code fences.',
 	'CSV': 'Return only CSV with a header row and no code fences.',
-	'Code': 'Return the requested code without explanatory prose.'
-}
+	'Code': 'Return the requested code without explanatory prose.' }
 
 RESPONSE_FORMAT_OPTIONS: List[ str ] = list( FORMAT_INSTRUCTIONS )
 
-CODING_LANGUAGE_OPTIONS: List[ str ] = [
-	'Python', 'C', 'C++', 'C#', 'Java', 'JavaScript', 'TypeScript', 'SQL', 'VBA',
-	'PowerShell', 'Bash', 'HTML', 'CSS', 'Markdown', 'JSON', 'YAML'
-]
+CODING_LANGUAGE_OPTIONS: List[ str ] = [ 'Python', 'C', 'C++', 'C#', 'Java', 'JavaScript',
+	'TypeScript', 'SQL', 'VBA', 'PowerShell', 'Bash', 'HTML', 'CSS', 'Markdown', 'JSON', 'YAML' ]
 
-CODING_TASK_OPTIONS: List[ str ] = [
-	'Generate', 'Complete', 'Refactor', 'Debug', 'Review', 'Explain', 'Optimize',
-	'Convert', 'Test', 'Document', 'Design'
-]
+CODING_TASK_OPTIONS: List[ str ] = [ 'Generate', 'Complete', 'Refactor', 'Debug', 'Review',
+	'Explain', 'Optimize', 'Convert', 'Test', 'Document', 'Design' ]
 
-SPOKEN_LANGUAGE_OPTIONS: List[ str ] = [
-	'Auto Detect', 'Arabic', 'Bengali', 'Chinese (Simplified)', 'Chinese (Traditional)',
-	'Czech', 'Danish', 'Dutch', 'English', 'Finnish', 'French', 'German', 'Greek',
-	'Hebrew', 'Hindi', 'Hungarian', 'Indonesian', 'Italian', 'Japanese', 'Korean',
-	'Norwegian', 'Persian', 'Polish', 'Portuguese', 'Romanian', 'Russian', 'Spanish',
-	'Swedish', 'Thai', 'Turkish', 'Ukrainian', 'Urdu', 'Vietnamese'
-]
+SPOKEN_LANGUAGE_OPTIONS: List[ str ] = [ 'Auto Detect', 'Arabic', 'Bengali', 'Chinese (Simplified)',
+	'Chinese (Traditional)', 'Czech', 'Danish', 'Dutch', 'English', 'Finnish', 'French', 'German',
+	'Greek', 'Hebrew', 'Hindi', 'Hungarian', 'Indonesian', 'Italian', 'Japanese', 'Korean',
+	'Norwegian', 'Persian', 'Polish', 'Portuguese', 'Romanian', 'Russian', 'Spanish', 'Swedish',
+	'Thai', 'Turkish', 'Ukrainian', 'Urdu', 'Vietnamese' ]
 
-WRITING_TASK_OPTIONS: List[ str ] = [
-	'Draft', 'Rewrite', 'Edit', 'Proofread', 'Expand', 'Condense', 'Reformat'
-]
+WRITING_TASK_OPTIONS: List[ str ] = [ 'Draft', 'Rewrite', 'Edit', 'Proofread', 'Expand', 'Condense',
+	'Reformat' ]
 
-WRITING_TONE_OPTIONS: List[ str ] = [
-	'Neutral', 'Professional', 'Formal', 'Conversational', 'Technical', 'Academic'
-]
+WRITING_TONE_OPTIONS: List[ str ] = [ 'Neutral', 'Professional', 'Formal', 'Conversational',
+	'Technical', 'Academic' ]
 
-WRITING_AUDIENCE_OPTIONS: List[ str ] = [
-	'General', 'Technical', 'Executive', 'Federal', 'Academic'
-]
+WRITING_AUDIENCE_OPTIONS: List[ str ] = [ 'General', 'Technical', 'Executive', 'Federal',
+	'Academic' ]
 
-CLASSIFICATION_TYPE_OPTIONS: List[ str ] = [
-	'Binary', 'Multi-Class', 'Multi-Label', 'Sentiment', 'Intent', 'Topic', 'Relevance'
-]
+CLASSIFICATION_TYPE_OPTIONS: List[ str ] = [ 'Binary', 'Multi-Class', 'Multi-Label', 'Sentiment',
+	'Intent', 'Topic', 'Relevance' ]
 
 TASK_DETAIL_OPTIONS: List[ str ] = [ 'Concise', 'Standard', 'Detailed' ]
 
 TASK_FOCUS_OPTIONS: List[ str ] = [ 'Accuracy', 'Balanced', 'Creativity' ]
 
-TRANSLATION_MODE_OPTIONS: List[ str ] = [
-	'Natural', 'Literal', 'Formal', 'Technical', 'Localization'
-]
+TRANSLATION_MODE_OPTIONS: List[ str ] = [ 'Natural', 'Literal', 'Formal', 'Technical',
+	'Localization' ]
 
 RESPONSE_LENGTH_OPTIONS: List[ str ] = [ 'Concise', 'Standard', 'Detailed' ]
 
-VISION_TASK_OPTIONS: List[ str ] = [
-	'Extract Visible Text', 'Describe Image', 'Answer Questions', 'Analyze Screenshot',
-	'Analyze Chart', 'Analyze Diagram', 'Extract Structured Data', 'Compare Images'
-]
+VISION_TASK_OPTIONS: List[ str ] = [ 'Extract Visible Text', 'Describe Image', 'Answer Questions',
+	'Analyze Screenshot', 'Analyze Chart', 'Analyze Diagram', 'Extract Structured Data',
+	'Compare Images' ]
 
 VISION_DETAIL_OPTIONS: List[ str ] = [ 'Concise', 'Standard', 'Detailed' ]
 
-GROUNDING_FAILURE_OPTIONS: List[ str ] = [
-	'State Insufficient Information', 'Return Retrieved Excerpts', 'Best Supported Answer'
-]
+GROUNDING_FAILURE_OPTIONS: List[ str ] = [ 'State Insufficient Information',
+	'Return Retrieved Excerpts', 'Best Supported Answer' ]
 
 RETRIEVAL_BACKEND_OPTIONS: List[ str ] = [ 'Automatic', 'sqlite-vec', 'Cosine Similarity' ]
 
@@ -920,7 +882,6 @@ DOC_ACTION_DETAIL_OPTIONS: List[ str ] = [ 'Concise', 'Standard', 'Detailed' ]
 OCR_PAGE_LIMIT_OPTIONS: List[ str ] = [ '1 Page', '2 Pages', '5 Pages', '10 Pages', 'All Pages' ]
 
 DOC_CONTEXT_ORDER_OPTIONS: List[ str ] = [ 'Retrieved First', 'Semantic First' ]
-
 
 def throw_if( name: str, value: object ) -> None:
 	"""Input guard.
@@ -940,7 +901,6 @@ def throw_if( name: str, value: object ) -> None:
 	if value is None or value == '':
 		raise ValueError( f'Argument "{name}" cannot be empty!' )
 
-
 def get_prompt_categories( ) -> List[ str ]:
 	"""Returns the supported prompt categories used by Prompt Engineering controls.
 
@@ -952,7 +912,6 @@ def get_prompt_categories( ) -> List[ str ]:
 		List[str]: Supported prompt category values.
 	"""
 	return PROMPT_CATEGORY_OPTIONS.copy( )
-
 
 def get_prompt_task_types( ) -> List[ str ]:
 	"""Returns the supported task types used by Prompt Engineering controls and Text Generation presets.
@@ -966,7 +925,6 @@ def get_prompt_task_types( ) -> List[ str ]:
 	"""
 	return PROMPT_TASK_OPTIONS.copy( )
 
-
 def get_response_formats( ) -> List[ str ]:
 	"""Returns supported response-format values.
 
@@ -978,7 +936,6 @@ def get_response_formats( ) -> List[ str ]:
 		List[str]: Supported response-format values.
 	"""
 	return RESPONSE_FORMAT_OPTIONS.copy( )
-
 
 def get_spoken_languages( include_auto_detect: bool = True ) -> List[ str ]:
 	"""Returns supported human-language values for language selectboxes.
@@ -996,7 +953,6 @@ def get_spoken_languages( include_auto_detect: bool = True ) -> List[ str ]:
 	if include_auto_detect:
 		return SPOKEN_LANGUAGE_OPTIONS.copy( )
 	return [ language for language in SPOKEN_LANGUAGE_OPTIONS if language != 'Auto Detect' ]
-
 
 def fetch_prompt_categories( db_path: str ) -> List[ str ]:
 	"""Retrieves distinct persisted prompt categories.
@@ -1029,7 +985,6 @@ def fetch_prompt_categories( db_path: str ) -> List[ str ]:
 		Logger( ).write( exception )
 		return [ ]
 
-
 def get_mode_prompt_category_policy( workflow: str ) -> List[ str ]:
 	"""Returns the persisted category policy for a model-facing workflow.
 
@@ -1050,7 +1005,6 @@ def get_mode_prompt_category_policy( workflow: str ) -> List[ str ]:
 	if workflow_value == 'Image to Text':
 		return VISION_PROMPT_CATEGORIES.copy( )
 	return TEXT_PROMPT_CATEGORIES.copy( )
-
 
 def fetch_mode_prompt_categories( db_path: str, workflow: str ) -> List[ str ]:
 	"""Retrieves populated prompt categories permitted for a model-facing workflow.
@@ -1093,7 +1047,6 @@ def fetch_mode_prompt_categories( db_path: str, workflow: str ) -> List[ str ]:
 		Logger( ).write( exception )
 		return [ ]
 
-
 def is_prompt_category_allowed_for_workflow( category: str, workflow: str ) -> bool:
 	"""Determines whether a persisted category can be applied to a model-facing workflow.
 
@@ -1111,7 +1064,6 @@ def is_prompt_category_allowed_for_workflow( category: str, workflow: str ) -> b
 	if not category or not workflow:
 		return False
 	return str( category ).strip( ) in get_mode_prompt_category_policy( workflow )
-
 
 def fetch_prompt_names( db_path: str, category: str = '' ) -> List[ str ]:
 	"""Retrieves sorted prompt captions from the local Prompts table.
@@ -1131,17 +1083,13 @@ def fetch_prompt_names( db_path: str, category: str = '' ) -> List[ str ]:
 		throw_if( 'db_path', db_path )
 		with sqlite3.connect( db_path ) as conn:
 			if category:
-				rows = conn.execute(
-					'''SELECT Caption FROM Prompts
+				rows = conn.execute( '''SELECT Caption FROM Prompts
 					   WHERE Category = ? AND Caption IS NOT NULL
 					   ORDER BY Caption, ID;''',
-					(category,)
-				).fetchall( )
+					(category,) ).fetchall( )
 			else:
-				rows = conn.execute(
-					'''SELECT Caption FROM Prompts
-					   WHERE Caption IS NOT NULL ORDER BY Caption, ID;'''
-				).fetchall( )
+				rows = conn.execute( '''SELECT Caption FROM Prompts
+					   WHERE Caption IS NOT NULL ORDER BY Caption, ID;''' ).fetchall( )
 		return [ str( row[ 0 ] ) for row in rows if row and row[ 0 ] is not None ]
 	except Exception as e:
 		exception = Error( e )
@@ -1150,7 +1098,6 @@ def fetch_prompt_names( db_path: str, category: str = '' ) -> List[ str ]:
 		exception.method = 'fetch_prompt_names( db_path: str, category: str ) -> List[str]'
 		Logger( ).write( exception )
 		return [ ]
-
 
 def fetch_prompt_options( db_path: str, category: str ) -> List[ Tuple[ int, str ] ]:
 	"""Retrieves prompt identifiers and captions for a selected category.
@@ -1185,7 +1132,6 @@ def fetch_prompt_options( db_path: str, category: str ) -> List[ Tuple[ int, str
 		Logger( ).write( exception )
 		return [ ]
 
-
 def fetch_prompt_text( db_path: str, name: str ) -> str | None:
 	"""Retrieves prompt template text for a selected caption.
 
@@ -1217,7 +1163,6 @@ def fetch_prompt_text( db_path: str, name: str ) -> str | None:
 		Logger( ).write( exception )
 		return None
 
-
 def fetch_prompts_df( ) -> pd.DataFrame:
 	"""Builds a prompt-management DataFrame from the Prompts table.
 
@@ -1233,7 +1178,6 @@ def fetch_prompts_df( ) -> pd.DataFrame:
 			'SELECT ID, Caption, Name, Category, Text FROM Prompts ORDER BY ID DESC;', conn )
 	df_prompts.insert( 0, 'Selected', False )
 	return df_prompts
-
 
 def fetch_prompt_by_id( pid: int ) -> Dict[ str, Any ] | None:
 	"""Retrieves one prompt record by primary key.
@@ -1263,7 +1207,6 @@ def fetch_prompt_by_id( pid: int ) -> Dict[ str, Any ] | None:
 		exception.method = 'fetch_prompt_by_id( pid: int ) -> Dict[str, Any] | None'
 		Logger( ).write( exception )
 		return None
-
 
 def fetch_prompt_by_name( name: str ) -> Dict[ str, Any ] | None:
 	"""Retrieves one prompt record by caption.
@@ -1296,7 +1239,6 @@ def fetch_prompt_by_name( name: str ) -> Dict[ str, Any ] | None:
 		Logger( ).write( exception )
 		return None
 
-
 def insert_prompt( data: Dict[ str, Any ] ) -> int:
 	"""Inserts a prompt-template record into the local Prompts table.
 
@@ -1317,7 +1259,6 @@ def insert_prompt( data: Dict[ str, Any ] ) -> int:
 		)
 		conn.commit( )
 		return int( cur.lastrowid )
-
 
 def update_prompt( pid: int, data: Dict[ str, Any ] ) -> None:
 	"""Updates an existing prompt-template record by primary key.
@@ -1342,7 +1283,6 @@ def update_prompt( pid: int, data: Dict[ str, Any ] ) -> None:
 		)
 		conn.commit( )
 
-
 def delete_prompt( pid: int ) -> None:
 	"""Deletes a prompt-template record from the local Prompts table by primary key.
 
@@ -1360,7 +1300,6 @@ def delete_prompt( pid: int ) -> None:
 		conn.execute( 'DELETE FROM Prompts WHERE ID = ?;', (pid,) )
 		conn.commit( )
 
-
 def get_effective_system_instructions( ) -> str:
 	"""Returns the active system-instruction text from Streamlit session state.
 
@@ -1372,7 +1311,6 @@ def get_effective_system_instructions( ) -> str:
 	"""
 	text = st.session_state.get( 'system_instructions', '' )
 	return str( text ).strip( ) if text is not None else ''
-
 
 def build_task_instruction_block( ) -> str:
 	"""Builds task-specific instruction text from Text Generation controls.
@@ -1486,7 +1424,6 @@ def build_task_instruction_block( ) -> str:
 	lines.append( FORMAT_INSTRUCTIONS[ response_format ] )
 	return '\n'.join( lines ).strip( )
 
-
 def build_effective_prompt_preview( user_input: str ) -> str:
 	"""Builds a readable preview of the system, task, and user prompt content.
 
@@ -1502,7 +1439,6 @@ def build_effective_prompt_preview( user_input: str ) -> str:
 	"""
 	messages = build_chat_messages( user_input, preview=True )
 	return '\n\n'.join( f'[{message[ "role" ].title( )}]\n{message[ "content" ]}' for message in messages )
-
 
 def get_runtime_llm( ) -> Llama:
 	"""Loads or retrieves the cached llama.cpp runtime.
@@ -1530,8 +1466,8 @@ def get_runtime_llm( ) -> Llama:
 		raise RuntimeError( 'The configured Gemma 3 GGUF model could not be loaded.' )
 	return runtime_llm
 
-
-def fit_chat_context( runtime: Llama, messages: List[ Dict[ str, Any ] ], max_tokens: int, blocks: Optional[ List[ str ] ] = None, question: str = '' ) -> List[ Dict[ str, Any ] ]:
+def fit_chat_context( runtime: Llama, messages: List[ Dict[ str, Any ] ], max_tokens: int,
+	blocks: Optional[ List[ str ] ] = None, question: str = '' ) -> List[ Dict[ str, Any ] ]:
 	"""Fits a Gemma request into the loaded model's context window.
 
 	Purpose:
@@ -1540,7 +1476,8 @@ def fit_chat_context( runtime: Llama, messages: List[ Dict[ str, Any ] ], max_to
 
 	Args:
 		runtime (Llama): Loaded GGUF runtime with its chat template and tokenizer.
-		messages (List[Dict[str, Any]]): Instructions, complete history pairs and current user input.
+		messages (List[Dict[str, Any]]): Instructions, complete history pairs and current user
+		input.
 		max_tokens (int): Positive response budget.
 		blocks (Optional[List[str]]): Ordered context excerpts. Defaults to no excerpts.
 		question (str): Document Q&A suffix requiring evidence. Defaults to an empty string.
@@ -1556,18 +1493,23 @@ def fit_chat_context( runtime: Llama, messages: List[ Dict[ str, Any ] ], max_to
 		throw_if( 'messages', messages )
 		throw_if( 'max_tokens', max_tokens )
 		from llama_cpp.llama_chat_format import Jinja2ChatFormatter
+		
 		window = runtime.n_ctx( )
 		if max_tokens <= 0 or max_tokens >= window:
-			raise ValueError( f'Max Tokens ({max_tokens}) must leave room for input in the {window}-token window.' )
+			raise ValueError(
+				f'Max Tokens ({max_tokens}) must leave room for input in the {window}-token '
+				f'window.' )
 		template = runtime.metadata.get( 'tokenizer.chat_template' )
 		if not template:
 			raise ValueError( 'Use a Gemma 3 GGUF with tokenizer.chat_template metadata.' )
 		formatter = Jinja2ChatFormatter( template=template,
-			bos_token=runtime.detokenize( [ runtime.token_bos( ) ], special=True ).decode( 'utf-8' ),
-			eos_token=runtime.detokenize( [ runtime.token_eos( ) ], special=True ).decode( 'utf-8' ) )
+			bos_token=runtime.detokenize( [ runtime.token_bos( ) ], special=True ).decode(
+				'utf-8' ),
+			eos_token=runtime.detokenize( [ runtime.token_eos( ) ], special=True ).decode(
+				'utf-8' ) )
 		has_system = messages[ 0 ][ 'role' ] == 'system'
 		instructions = messages[ 0 ][ 'content' ] if has_system else ''
-		history = messages[ 1 if has_system else 0 : -1 ]
+		history = messages[ 1 if has_system else 0: -1 ]
 		request = messages[ -1 ][ 'content' ]
 		excerpts = blocks or [ ]
 		pairs = len( history ) // 2
@@ -1588,7 +1530,7 @@ def fit_chat_context( runtime: Llama, messages: List[ Dict[ str, Any ] ], max_to
 			candidate = [ { 'role': 'system', 'content': system } ] if system else [ ]
 			turns = max( 0, keep - len( excerpts ) )
 			if turns:
-				candidate.extend( history[ -2 * turns : ] )
+				candidate.extend( history[ -2 * turns: ] )
 			candidate.append( { 'role': 'user', 'content': content } )
 			count_messages = candidate
 			image_tokens = 0
@@ -1597,7 +1539,8 @@ def fit_chat_context( runtime: Llama, messages: List[ Dict[ str, Any ] ], max_to
 				parts = [ ]
 				for part in content:
 					if part[ 'type' ] == 'image_url':
-						parts.append( { 'type': 'text', 'text': '<start_of_image><end_of_image>' } )
+						parts.append( { 'type': 'text', 'text': '<start_of_image><end_of_image>'
+						} )
 						image_tokens += 256
 					else:
 						parts.append( part )
@@ -1615,24 +1558,28 @@ def fit_chat_context( runtime: Llama, messages: List[ Dict[ str, Any ] ], max_to
 			keep = (low + high) // 2
 		if not best:
 			raise ValueError( f'Required input exceeds {window - max_tokens} available tokens. '
-				'Increase Context Window, reduce Max Tokens or shorten the input.' )
-		st.warning( 'Older turns or lower-priority excerpts were omitted to reserve space for the response.' )
+			                  'Increase Context Window, reduce Max Tokens or shorten the input.' )
+		st.warning(
+			'Older turns or lower-priority excerpts were omitted to reserve space for the '
+			'response.' )
 		return best
 	except Exception as e:
 		exception = Error( e )
 		exception.module = 'app'
 		exception.cause = 'fit_chat_context'
-		exception.method = 'fit_chat_context( runtime, messages, max_tokens, blocks, question ) -> List[Dict[str, Any]]'
+		exception.method = ('fit_chat_context( **args ) -> List[Dict[str, Any]]')
 		Logger( ).write( exception )
-		raise
+		raise exception
 
-
-def build_chat_messages( user_input: str, preview: bool = False, runtime: Optional[ Llama ] = None, max_tokens: int = 1024 ) -> List[ Dict[ str, str ] ]:
+def build_chat_messages( user_input: str, preview: bool = False, runtime: Optional[ Llama ] = None,
+	max_tokens: int = 1024 ) -> List[ Dict[ str, str ] ]:
 	"""Builds the chat-message sequence consumed by llama.cpp.
 
 	Purpose:
-		Combines system instructions, task controls, semantic context, document context, and prior chat
-		history without manually emitting model-specific special tokens or duplicating the current user
+		Combines system instructions, task controls, semantic context, document context, and prior
+		chat
+		history without manually emitting model-specific special tokens or duplicating the current
+		user
 		turn.
 
 	Args:
@@ -1654,20 +1601,19 @@ def build_chat_messages( user_input: str, preview: bool = False, runtime: Option
 	basic_docs = st.session_state.get( 'basic_docs', [ ] )
 	messages = st.session_state.get( 'messages', [ ] )
 	semantic_top_k_value = int( st.session_state.get( 'semantic_top_k', 8 ) or 8 )
-
 	system_parts: List[ str ] = [ ]
 	if system_instructions:
 		system_parts.append( system_instructions )
 	if task_block:
 		system_parts.append( task_block )
-
 	context_blocks: List[ str ] = [ ]
 	if user_input and use_semantic and embedder is not None:
 		try:
 			with sqlite3.connect( cfg.DB_PATH ) as conn:
-				rows = conn.execute( 'SELECT chunk, vector FROM embeddings' ).fetchall( )
+				rows = conn.execute( 'SELECT Chunk, Vector FROM Embeddings' ).fetchall( )
 			if rows:
-				query_vector = np.asarray( embedder.encode( [ user_input ] )[ 0 ], dtype=np.float32 )
+				query_vector = np.asarray( embedder.encode( [ user_input ] )[ 0 ],
+					dtype=np.float32 )
 				scored: List[ Tuple[ str, float ] ] = [ ]
 				for chunk, vector in rows:
 					if not vector:
@@ -1675,31 +1621,32 @@ def build_chat_messages( user_input: str, preview: bool = False, runtime: Option
 					stored_vector = np.frombuffer( vector, dtype=np.float32 )
 					if stored_vector.size != query_vector.size:
 						continue
-					scored.append( (str( chunk or '' ), cosine_similarity( query_vector, stored_vector )) )
-				for chunk, _score in sorted( scored, key=lambda item: item[ 1 ], reverse=True )[ :semantic_top_k_value ]:
+					scored.append(
+						(str( chunk or '' ), cosine_similarity( query_vector, stored_vector )) )
+				for chunk, _score in sorted( scored, key=lambda item: item[ 1 ], reverse=True )[
+					:semantic_top_k_value ]:
 					if chunk.strip( ):
 						context_blocks.append( f'Semantic Context:\n{chunk}' )
 		except Exception as e:
 			exception = Error( e )
 			exception.module = 'app'
 			exception.cause = 'build_chat_messages'
-			exception.method = 'build_chat_messages( user_input, preview, runtime, max_tokens ) -> List[Dict[str, str]]'
+			exception.method = ('build_chat_messages( **args ) -> List[Dict[str, str]]')
 			Logger( ).write( exception )
-
 	if use_document_context and isinstance( basic_docs, list ):
 		for document_text in basic_docs:
 			if document_text and document_text.strip( ):
 				context_blocks.append( f'Document Context:\n{document_text}' )
-
 	if runtime is not None and st.session_state.get( 'is_grounded', False ) and not context_blocks:
-		raise ValueError( 'Grounding requires evidence. Supply document context or enable semantic context '
+		raise ValueError(
+			'Grounding requires evidence. Supply document context or enable semantic context '
 			'with an indexed source, then retry.' )
 	if runtime is None:
 		system_parts.extend( context_blocks )
 	chat_messages: List[ Dict[ str, str ] ] = [ ]
 	if system_parts:
-		chat_messages.append( { 'role': 'system', 'content': '\n\n'.join( system_parts ).strip( ) } )
-
+		chat_messages.append(
+			{ 'role': 'system', 'content': '\n\n'.join( system_parts ).strip( ) } )
 	if use_chat_history and isinstance( messages, list ):
 		history_messages: List[ Dict[ str, str ] ] = [ ]
 		for message_index, message in enumerate( messages ):
@@ -1711,16 +1658,15 @@ def build_chat_messages( user_input: str, preview: bool = False, runtime: Option
 			elif isinstance( message, dict ):
 				role = str( message.get( 'role', '' ) or '' ).strip( )
 				content = str( message.get( 'content', '' ) or '' )
-			if role not in ( 'user', 'assistant' ) or not content:
+			if role not in ('user', 'assistant') or not content:
 				continue
-			is_current_turn = (
-				role == 'user' and content == user_input and message_index == len( messages ) - 1 )
+			is_current_turn = (role == 'user' and content == user_input and message_index == len(
+				messages ) - 1)
 			if not is_current_turn:
 				history_messages.append( { 'role': role, 'content': content } )
-
-		if (preview and not st.session_state.get( 'text_chat_input' ) and len( history_messages ) >= 2
-			and history_messages[ -2 ] == { 'role': 'user', 'content': user_input }
-			and history_messages[ -1 ][ 'role' ] == 'assistant'):
+		if (preview and not st.session_state.get( 'text_chat_input' ) and len(
+				history_messages ) >= 2 and history_messages[ -2 ] == { 'role': 'user',
+			'content': user_input } and history_messages[ -1 ][ 'role' ] == 'assistant'):
 			history_messages = history_messages[ :-2 ]
 		normalized_history: List[ Dict[ str, str ] ] = [ ]
 		for history_message in history_messages:
@@ -1733,13 +1679,11 @@ def build_chat_messages( user_input: str, preview: bool = False, runtime: Option
 		if normalized_history and normalized_history[ -1 ][ 'role' ] == 'user':
 			normalized_history.pop( )
 		chat_messages.extend( normalized_history )
-
 	if user_input:
 		chat_messages.append( { 'role': 'user', 'content': user_input } )
 	if runtime is not None:
 		return fit_chat_context( runtime, chat_messages, max_tokens, context_blocks )
 	return chat_messages
-
 
 def build_prompt( user_input: str ) -> str:
 	"""Builds a readable compatibility prompt from the current chat-message sequence.
@@ -1760,8 +1704,8 @@ def build_prompt( user_input: str ) -> str:
 		parts.append( f'[{message[ "role" ].title( )}]\n{message[ "content" ]}' )
 	return '\n\n'.join( parts ).strip( )
 
-
-def complete_response( runtime: Llama, generation_args: Dict[ str, Any ], response_format: str, output: Any = None ) -> str:
+def complete_response( runtime: Llama, generation_args: Dict[ str, Any ], response_format: str,
+	output: Any = None ) -> str:
 	"""Generates a response using the selected output format.
 
 	Purpose:
@@ -1814,7 +1758,6 @@ def complete_response( runtime: Llama, generation_args: Dict[ str, Any ], respon
 		return buffer
 	except json.JSONDecodeError as error:
 		raise ValueError( 'The model returned incomplete or invalid JSON. Check Max Tokens and retry.' ) from error
-
 
 def run_direct_llm_turn( system_instruction: str, user_input: str, temperature: float,
 		top_p: float, repeat_penalty: float, max_tokens: int, stream: bool,
@@ -1879,7 +1822,6 @@ def run_direct_llm_turn( system_instruction: str, user_input: str, temperature: 
 		else:
 			st.error( message )
 		return ''
-
 
 def run_llm_turn( user_input: str, temperature: float, top_p: float, repeat_penalty: float,
 		max_tokens: int, stream: bool, output: Any = None ) -> str:
@@ -1949,7 +1891,6 @@ def run_llm_turn( user_input: str, temperature: float, top_p: float, repeat_pena
 			st.error( message )
 		return ''
 
-
 def vision_runtime_issue( ) -> str:
 	"""Explains missing Gemma 3 vision prerequisites.
 
@@ -1961,9 +1902,9 @@ def vision_runtime_issue( ) -> str:
 	"""
 	missing = [ ]
 	if not local_model_available( ):
-		missing.append( f'Gemma 3 model file missing at `{MODEL_PATH_OBJ.absolute( )}`. Check BRO_LLM_PATH.' )
+		missing.append( f'Gemma 3 model file missing at `{MODEL_PATH_OBJ.absolute( )}`.' )
 	if MMPROJ_PATH_OBJ is None or not MMPROJ_PATH_OBJ.is_file( ):
-		missing.append( f'Vision projector missing at `{Path( cfg.MMPROJ_PATH ).absolute( )}`. Check BRO_MMPROJ_PATH.' )
+		missing.append( f'Vision projector missing at `{Path( cfg.BRO_MMPROJ_PATH ).absolute( )}`.' )
 	if missing:
 		return '\n\n'.join( missing )
 	try:
@@ -1973,7 +1914,6 @@ def vision_runtime_issue( ) -> str:
 	except (ImportError, OSError) as error:
 		return f'Image to Text requires llama-cpp-python >= 0.3.26 with MTMD support. {error}'
 	return ''
-
 
 def vision_runtime_available( ) -> bool:
 	"""Checks vision availability.
@@ -1985,7 +1925,6 @@ def vision_runtime_available( ) -> bool:
 		bool: True when the model, projector and handler are available.
 	"""
 	return not vision_runtime_issue( )
-
 
 @st.cache_resource
 def load_vision_llm( ctx: int, threads: int, repeat_window: int, batch_size: int,
@@ -2033,7 +1972,6 @@ def load_vision_llm( ctx: int, threads: int, repeat_window: int, batch_size: int
 		Logger( ).write( exception )
 		return None
 
-
 def get_vision_runtime_llm( ) -> Any:
 	"""Loads or retrieves the cached Image-to-Text runtime.
 
@@ -2053,11 +1991,10 @@ def get_vision_runtime_llm( ) -> Any:
 	batch_size_value = int( st.session_state.get( 'batch_size', 512 ) or 512 )
 	micro_batch_size_value = int( st.session_state.get( 'micro_batch_size', 128 ) or 128 )
 	runtime_llm = load_vision_llm( ctx_value, thread_value, repeat_window_value, batch_size_value,
-		micro_batch_size_value, str( MMPROJ_PATH_OBJ ) )
+		micro_batch_size_value, str( cfg.BRO_MMPROJ_PATH ) )
 	if runtime_llm is None:
 		raise RuntimeError( 'The Gemma 3 multimodal runtime could not be initialized.' )
 	return runtime_llm
-
 
 def image_bytes_to_data_uri( image_bytes: bytes, mime_type: str ) -> str:
 	"""Converts local image bytes to a data URI.
@@ -2077,7 +2014,6 @@ def image_bytes_to_data_uri( image_bytes: bytes, mime_type: str ) -> str:
 	mime_value = str( mime_type or 'image/png' ).strip( )
 	encoded = base64.b64encode( image_bytes ).decode( 'utf-8' )
 	return f'data:{mime_value};base64,{encoded}'
-
 
 def build_vision_instruction( user_input: str ) -> str:
 	"""Builds the Image-to-Text task instruction.
@@ -2118,7 +2054,6 @@ def build_vision_instruction( user_input: str ) -> str:
 	if user_input and str( user_input ).strip( ):
 		lines.append( f'User Request: {str( user_input ).strip( )}' )
 	return '\n'.join( lines ).strip( )
-
 
 def run_vision_turn( image_payloads: List[ Dict[ str, Any ] ], user_input: str = '',
 		stream: bool = False, output: Any = None, show_errors: bool = True,
@@ -2208,7 +2143,6 @@ def run_vision_turn( image_payloads: List[ Dict[ str, Any ] ], user_input: str =
 			else:
 				st.error( message )
 		return ''
-
 
 def build_starter_prompt_template( category: str, task_type: str, response_format: str,
 		language: str ) -> str:
@@ -3229,7 +3163,8 @@ def create_custom_table( table_name: str, columns: list ) -> None:
 		conn.execute( sql )
 		conn.commit( )
 
-def authorize_query( action: int, first: Optional[ str ], second: Optional[ str ], database: Optional[ str ], source: Optional[ str ] ) -> int:
+def authorize_query( action: int, first: Optional[ str ], second: Optional[ str ],
+	database: Optional[ str ], source: Optional[ str ] ) -> int:
 	"""Authorize SQLite console reads.
 
 	Purpose:
@@ -3253,7 +3188,6 @@ def authorize_query( action: int, first: Optional[ str ], second: Optional[ str 
 		'index_list', 'index_info', 'index_xinfo', 'foreign_key_list', 'database_list' ):
 		return sqlite3.SQLITE_OK
 	return sqlite3.SQLITE_DENY
-
 
 def is_safe_query( query: str ) -> bool:
 	"""Determines whether a SQL query is read-only and safe for the guarded SQL console.
@@ -4611,7 +4545,6 @@ def decode_embedding_rows( ) -> List[ Tuple[ str, np.ndarray ] ]:
 		rows_out.append( (str( chunk_text_value or '' ), vector) )
 	return rows_out
 
-
 def clear_semantic_results( ) -> None:
 	"""Discard the previous search and editor selection.
 
@@ -4656,7 +4589,6 @@ def refresh_semantic_diagnostics( ) -> None:
 		Logger( ).write( exception )
 		st.error( f'Could not read index diagnostics. {e}' )
 
-
 def clear_semantic_index( ) -> None:
 	"""Clears the semantic-search embeddings table and related diagnostics.
 
@@ -4672,7 +4604,6 @@ def clear_semantic_index( ) -> None:
 		conn.commit( )
 	clear_semantic_results( )
 	refresh_semantic_diagnostics( )
-
 
 def build_semantic_index( uploaded_files: List[ Any ] ) -> Dict[ str, Any ]:
 	"""Builds or appends a document-aware semantic chunk index.
@@ -4740,7 +4671,6 @@ def build_semantic_index( uploaded_files: List[ Any ] ) -> Dict[ str, Any ]:
 		'doc_count': st.session_state.semantic_index_doc_count,
 		'chunk_count': st.session_state.semantic_index_chunk_count, 'vector_dim': vectors.shape[ 1 ] }
 
-
 def query_semantic_index( query_text: str ) -> List[ Dict[ str, Any ] ]:
 	"""Queries the semantic index and returns ranked chunk rows.
 
@@ -4796,7 +4726,6 @@ def query_semantic_index( query_text: str ) -> List[ Dict[ str, Any ] ]:
 		Logger( ).write( exception )
 		st.error( f'Search failed. {e}' )
 		return [ ]
-
 
 def create_semantic_context( ) -> str:
 	"""Builds a reusable semantic-context text block from selected semantic-search rows.
@@ -4956,12 +4885,16 @@ if mode == 'Text Generation':
 		with st.expander( label='Mind Controls', icon='🧠', expanded=False ):
 			if st.session_state.get( 'task_preset' ) not in get_prompt_task_types( ):
 				st.session_state[ 'task_preset' ] = 'Chat'
+				
 			if st.session_state.get( 'response_format' ) not in get_response_formats( ):
 				st.session_state[ 'response_format' ] = 'Markdown'
+				
 			if st.session_state.get( 'response_language' ) not in get_spoken_languages( False ):
 				st.session_state[ 'response_language' ] = 'English'
+				
 			if st.session_state.get( 'translation_source_language' ) not in get_spoken_languages( True ):
 				st.session_state[ 'translation_source_language' ] = 'Auto Detect'
+				
 			if st.session_state.get( 'translation_target_language' ) not in get_spoken_languages( False ):
 				st.session_state[ 'translation_target_language' ] = 'English'
 
@@ -5213,7 +5146,8 @@ if mode == 'Text Generation':
 		# ------------------------------------------------------------------
 		with st.expander( label='System Instructions', icon='🖥️', expanded=False,
 				width='stretch' ):
-			render_system_instructions_controls( workflow='Text Generation', include_preset=True, include_preview=True )
+			render_system_instructions_controls( workflow='Text Generation', include_preset=True,
+				include_preview=True )
 
 		st.markdown( cfg.BLUE_DIVIDER, unsafe_allow_html=True )
 		
@@ -5267,9 +5201,11 @@ elif mode == 'Image to Text':
 				vis_c1, vis_c2, vis_c3, vis_c4, vis_c5, vis_c6 = st.columns(
 					[ 1 / 6, 1 / 6, 1 / 6, 1 / 6, 1 / 6, 1 / 6 ], border=True, gap='medium' )
 				with vis_c1:
-					st.selectbox( label='Vision Task', options=VISION_TASK_OPTIONS, key='vision_task' )
+					st.selectbox( label='Vision Task', options=VISION_TASK_OPTIONS,
+						key='vision_task' )
 				with vis_c2:
-					st.selectbox( label='Image Detail', options=VISION_DETAIL_OPTIONS, key='vision_detail' )
+					st.selectbox( label='Image Detail', options=VISION_DETAIL_OPTIONS,
+						key='vision_detail' )
 				with vis_c3:
 					st.selectbox( label='Response Format', options=get_response_formats( ),
 						key='vision_response_format', help=RESPONSE_FORMAT_HELP )
@@ -5292,8 +5228,8 @@ elif mode == 'Image to Text':
 					st.rerun( )
 
 			with st.expander( label='Inference Settings', icon='🎚️', expanded=False ):
-				inf_c1, inf_c2, inf_c3, inf_c4, inf_c5 = st.columns(
-					[ 0.2, 0.2, 0.2, 0.2, 0.2 ], border=True, gap='medium' )
+				inf_c1, inf_c2, inf_c3, inf_c4, inf_c5 = st.columns( [ 0.2, 0.2, 0.2, 0.2, 0.2 ],
+					border=True, gap='medium' )
 				with inf_c1:
 					st.slider( label='Temperature', min_value=0.0, max_value=1.0, key='temperature',
 						help='Higher values increase sampling variation. Zero selects greedy decoding.' )
@@ -5302,12 +5238,13 @@ elif mode == 'Image to Text':
 						key='top_percent', help=cfg.TOP_P )
 				with inf_c3:
 					st.slider( label='Min-P', min_value=0.0, max_value=1.0, step=0.01,
-						key='min_p', help='Minimum probability relative to the most likely token. Zero disables Min-P.' )
+						key='min_p', help='Minimum probability relative to the most likely token.' )
 				with inf_c4:
-					st.slider( label='Top-K', min_value=0, max_value=128, step=1, key='top_k', help='Keep up to this many likely tokens. Zero disables Top-K filtering.' )
+					st.slider( label='Top-K', min_value=0, max_value=128, step=1, key='top_k',
+						help='Keep up to this many likely tokens. Zero disables Top-K filtering.' )
 				with inf_c5:
 					st.slider( label='Repeat Penalty', min_value=0.05, max_value=2.0, step=0.05,
-						key='repeat_penalty', help='Values above 1.0 discourage repetition. 1.0 is neutral.' )
+						key='repeat_penalty', help='Values above 1.0 discourage repetition.' )
 				inf_c6, inf_c7, inf_c8, inf_c9, inf_c10 = st.columns(
 					[ 0.2, 0.2, 0.2, 0.2, 0.2 ], border=True, gap='medium' )
 				with inf_c6:
@@ -5326,8 +5263,9 @@ elif mode == 'Image to Text':
 					st.slider( label='Max Tokens', min_value=0, max_value=8192, step=128,
 						key='max_tokens', help='Reserve this many response tokens. Zero selects 1,024.' )
 				if st.button( label='Reset', key='vision_inference_reset', width='stretch', icon='🔄' ):
-					for key in [ 'temperature', 'top_percent', 'min_p', 'top_k', 'repeat_penalty', 'repeat_window',
-							'presense_penalty', 'frequency_penalty', 'random_seed', 'max_tokens' ]:
+					for key in [ 'temperature', 'top_percent', 'min_p', 'top_k', 'repeat_penalty',
+						'repeat_window', 'presense_penalty', 'frequency_penalty', 'random_seed',
+						'max_tokens' ]:
 						if key in st.session_state:
 							del st.session_state[ key ]
 					st.rerun( )
