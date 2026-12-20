@@ -153,7 +153,8 @@ if 'frequency_penalty' not in st.session_state:
 if 'presense_penalty' not in st.session_state:
 	st.session_state[ 'presense_penalty' ] = 0.0
 
-if 'repeat_penalty' not in st.session_state:
+# Sessions opened before the slider minimum changed can retain the former default.
+if 'repeat_penalty' not in st.session_state or st.session_state[ 'repeat_penalty' ] == 0.0:
 	st.session_state[ 'repeat_penalty' ] = 1.0
 
 if 'repeat_window' not in st.session_state:
