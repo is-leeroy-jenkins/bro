@@ -1,0 +1,144 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="2000" height="1480" viewBox="0 0 2000 1480" role="img" aria-labelledby="title desc">
+  <title id="title">Bro application architecture</title>
+  <desc id="desc">A dark, layered architecture diagram showing Bro's Streamlit interface and six modes, shared workflow services, local Gemma inference, embeddings, and SQLite persistence.</desc>
+  <defs>
+    <linearGradient id="canvas" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#0b1020"/><stop offset="0.55" stop-color="#111a2e"/><stop offset="1" stop-color="#0a1221"/></linearGradient>
+    <linearGradient id="runtime" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#162b3d"/><stop offset="1" stop-color="#102638"/></linearGradient>
+    <linearGradient id="storage" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#28203c"/><stop offset="1" stop-color="#1c1b32"/></linearGradient>
+    <linearGradient id="workflow" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#18253a"/><stop offset="1" stop-color="#141d31"/></linearGradient>
+    <filter id="shadow" x="-20%" y="-20%" width="140%" height="150%"><feDropShadow dx="0" dy="10" stdDeviation="14" flood-color="#020617" flood-opacity="0.45"/></filter>
+    <marker id="arrow" markerWidth="10" markerHeight="10" refX="8" refY="5" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#7186a8"/></marker>
+    <marker id="arrow-cyan" markerWidth="10" markerHeight="10" refX="8" refY="5" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#58d6e8"/></marker>
+    <style>
+      .title{font:700 54px 'Segoe UI',Arial,sans-serif;fill:#f2f6ff;letter-spacing:1px}
+      .subtitle{font:400 22px 'Segoe UI',Arial,sans-serif;fill:#aab8ce}
+      .eyebrow{font:700 15px 'Segoe UI',Arial,sans-serif;fill:#70d9e6;letter-spacing:3px}
+      .section{font:700 18px 'Segoe UI',Arial,sans-serif;fill:#c5d2e5;letter-spacing:2px}
+      .label{font:700 22px 'Segoe UI',Arial,sans-serif;fill:#f0f5ff}
+      .body{font:400 17px 'Segoe UI',Arial,sans-serif;fill:#b8c6da}
+      .small{font:400 15px 'Segoe UI',Arial,sans-serif;fill:#9aabc4}
+      .micro{font:700 13px 'Segoe UI',Arial,sans-serif;fill:#7f94b1;letter-spacing:1px}
+      .card{fill:#141e31;stroke:#2b3a54;stroke-width:1.5}
+      .node{fill:#17243a;stroke:#32445f;stroke-width:1.5}
+      .line{fill:none;stroke:#7186a8;stroke-width:2.5;marker-end:url(#arrow)}
+      .line-cyan{fill:none;stroke:#58d6e8;stroke-width:2.5;marker-end:url(#arrow-cyan)}
+    </style>
+  </defs>
+  <rect width="2000" height="1480" fill="url(#canvas)"/>
+  <circle cx="1740" cy="150" r="240" fill="#203b62" opacity="0.12"/>
+  <circle cx="180" cy="1330" r="300" fill="#143d4a" opacity="0.10"/>
+  <rect x="44" y="44" width="1912" height="1392" rx="30" fill="none" stroke="#29364c" stroke-width="2"/>
+
+  <text x="88" y="112" class="eyebrow">LOCAL-FIRST AI WORKSPACE</text>
+  <text x="88" y="178" class="title">BRO · APPLICATION ARCHITECTURE</text>
+  <text x="90" y="218" class="subtitle">A single Streamlit application orchestrates local inference, retrieval, prompt workflows, and governed SQLite data.</text>
+  <g transform="translate(1650 88)">
+    <rect width="220" height="50" rx="25" fill="#12343b" stroke="#2d7781"/>
+    <circle cx="27" cy="25" r="6" fill="#62e0ca"/>
+    <text x="47" y="32" class="micro" style="fill:#a8efe5">LOCAL EXECUTION</text>
+  </g>
+
+  <text x="88" y="282" class="section">01  ·  INTERFACE</text>
+  <g filter="url(#shadow)">
+    <rect x="88" y="300" width="1824" height="80" rx="18" class="card"/>
+    <rect x="110" y="318" width="46" height="44" rx="12" fill="#173347"/>
+    <path d="M121 340h24M133 329v22" stroke="#64d9e7" stroke-width="3" stroke-linecap="round"/>
+    <text x="178" y="337" class="label">Streamlit UI</text>
+    <text x="178" y="362" class="small">app.py · mode navigation · shared controls · fixed status footer</text>
+    <text x="1810" y="349" class="micro" text-anchor="end">USER → WORKSPACE</text>
+  </g>
+
+  <text x="88" y="426" class="section">02  ·  SIX APPLICATION MODES</text>
+  <g filter="url(#shadow)">
+    <g transform="translate(88 446)">
+      <rect width="286" height="132" rx="16" class="node"/><rect width="4" height="132" rx="2" fill="#62d4e4"/>
+      <text x="22" y="37" class="label">Text Generation</text><text x="22" y="68" class="body">Chat · tasks · structured output</text><text x="22" y="101" class="micro">PROMPT + CONTEXT → GEMMA</text>
+    </g>
+    <g transform="translate(398 446)">
+      <rect width="286" height="132" rx="16" class="node"/><rect width="4" height="132" rx="2" fill="#a68bfa"/>
+      <text x="22" y="37" class="label">Image to Text</text><text x="22" y="68" class="body">Image understanding · OCR</text><text x="22" y="101" class="micro">VISION → GEMMA + MMPROJ</text>
+    </g>
+    <g transform="translate(708 446)">
+      <rect width="286" height="132" rx="16" class="node"/><rect width="4" height="132" rx="2" fill="#f3b86b"/>
+      <text x="22" y="37" class="label">Document Q&amp;A</text><text x="22" y="68" class="body">Grounded document analysis</text><text x="22" y="101" class="micro">EXTRACT → RETRIEVE → ANSWER</text>
+    </g>
+    <g transform="translate(1018 446)">
+      <rect width="286" height="132" rx="16" class="node"/><rect width="4" height="132" rx="2" fill="#61d6ac"/>
+      <text x="22" y="37" class="label">Semantic Search</text><text x="22" y="68" class="body">Index · rank · route context</text><text x="22" y="101" class="micro">EMBED → SIMILARITY → SELECT</text>
+    </g>
+    <g transform="translate(1328 446)">
+      <rect width="286" height="132" rx="16" class="node"/><rect width="4" height="132" rx="2" fill="#e881b7"/>
+      <text x="22" y="37" class="label">Prompt Engineering</text><text x="22" y="68" class="body">Manage reusable templates</text><text x="22" y="101" class="micro">FILTER → EDIT → CASCADE</text>
+    </g>
+    <g transform="translate(1638 446)">
+      <rect width="274" height="132" rx="16" class="node"/><rect width="4" height="132" rx="2" fill="#8aa8ff"/>
+      <text x="22" y="37" class="label">Data Management</text><text x="22" y="68" class="body">SQLite · imports · analysis</text><text x="22" y="101" class="micro">BROWSE → MANAGE → EXPORT</text>
+    </g>
+  </g>
+
+  <path d="M1000 380v36M230 416h1540M230 416v24M540 416v24M850 416v24M1150 416v24M1470 416v24M1770 416v24" fill="none" stroke="#50627f" stroke-width="2"/>
+  <text x="88" y="632" class="section">03  ·  SHARED WORKFLOWS</text>
+  <g filter="url(#shadow)">
+    <rect x="88" y="654" width="560" height="270" rx="20" fill="url(#workflow)" stroke="#34445f" stroke-width="1.5"/>
+    <text x="116" y="694" class="eyebrow" style="fill:#f3b86b">DOCUMENTS &amp; RETRIEVAL</text>
+    <text x="116" y="733" class="label">Prepare evidence, then answer</text>
+    <circle cx="126" cy="770" r="4" fill="#f3b86b"/><text x="144" y="776" class="body">PDF / TXT / DOCX extraction · optional vision OCR</text>
+    <circle cx="126" cy="806" r="4" fill="#f3b86b"/><text x="144" y="812" class="body">Chunking · local sentence-transformer embeddings</text>
+    <circle cx="126" cy="842" r="4" fill="#f3b86b"/><text x="144" y="848" class="body">Top-K ranking · similarity threshold · grounding</text>
+    <circle cx="126" cy="878" r="4" fill="#f3b86b"/><text x="144" y="884" class="body">Selected context routes to generation workflows</text>
+
+    <rect x="720" y="654" width="560" height="270" rx="20" fill="url(#workflow)" stroke="#34445f" stroke-width="1.5"/>
+    <text x="748" y="694" class="eyebrow" style="fill:#62d4e4">PROMPTS &amp; CONTEXT</text>
+    <text x="748" y="733" class="label">Build a controlled model request</text>
+    <circle cx="758" cy="770" r="4" fill="#62d4e4"/><text x="776" y="776" class="body">Task, response, language, and inference controls</text>
+    <circle cx="758" cy="806" r="4" fill="#62d4e4"/><text x="776" y="812" class="body">Category-aware templates keyed by Prompts.ID</text>
+    <circle cx="758" cy="842" r="4" fill="#62d4e4"/><text x="776" y="848" class="body">Conversation, document, and semantic context</text>
+    <circle cx="758" cy="878" r="4" fill="#62d4e4"/><text x="776" y="884" class="body">Shared chat-completion path for text and vision</text>
+
+    <rect x="1352" y="654" width="560" height="270" rx="20" fill="url(#workflow)" stroke="#34445f" stroke-width="1.5"/>
+    <text x="1380" y="694" class="eyebrow" style="fill:#a68bfa">DATA &amp; GOVERNANCE</text>
+    <text x="1380" y="733" class="label">Manage local records and assets</text>
+    <circle cx="1390" cy="770" r="4" fill="#a68bfa"/><text x="1408" y="776" class="body">Excel import · table browsing · CRUD operations</text>
+    <circle cx="1390" cy="806" r="4" fill="#a68bfa"/><text x="1408" y="812" class="body">Filtering · aggregation · visualization · read-only SQL</text>
+    <circle cx="1390" cy="842" r="4" fill="#a68bfa"/><text x="1408" y="848" class="body">Document, chunk, embedding, and image metadata</text>
+    <circle cx="1390" cy="878" r="4" fill="#a68bfa"/><text x="1408" y="884" class="body">Shared SQLite persistence across application modes</text>
+  </g>
+
+  <path d="M368 578v44h0v32M1000 578v44h0v32M1630 578v44h0v32" class="line"/>
+  <path d="M368 924v42h390v34M1000 924v42M1632 924v42h-390v34" fill="none" stroke="#7186a8" stroke-width="2.5"/>
+  <circle cx="758" cy="966" r="5" fill="#58d6e8"/><circle cx="1242" cy="966" r="5" fill="#a68bfa"/>
+  <path d="M758 966v34M1242 966v34" class="line"/>
+
+  <text x="88" y="1014" class="section">04  ·  LOCAL EXECUTION &amp; PERSISTENCE</text>
+  <g filter="url(#shadow)">
+    <rect x="88" y="1036" width="880" height="292" rx="22" fill="url(#runtime)" stroke="#326172" stroke-width="1.7"/>
+    <text x="118" y="1080" class="eyebrow">ON-DEVICE MODEL RUNTIME</text>
+    <text x="118" y="1122" class="label">llama-cpp-python · shared inference boundary</text>
+    <rect x="118" y="1150" width="362" height="112" rx="15" fill="#14283a" stroke="#31536a"/>
+    <text x="140" y="1184" class="micro" style="fill:#7ee3e9">TEXT + CHAT</text>
+    <text x="140" y="1220" class="label">Gemma 3 4B IT · GGUF</text>
+    <text x="140" y="1247" class="small">create_chat_completion()</text>
+    <rect x="500" y="1150" width="438" height="112" rx="15" fill="#14283a" stroke="#31536a"/>
+    <text x="522" y="1184" class="micro" style="fill:#c2aaff">VISION · OPTIONAL</text>
+    <text x="522" y="1220" class="label">MTMDChatHandler + mmproj GGUF</text>
+    <text x="522" y="1247" class="small">Matching projector enables image analysis and OCR</text>
+    <rect x="118" y="1280" width="820" height="30" rx="15" fill="#112b34"/>
+    <text x="528" y="1301" class="small" text-anchor="middle" style="fill:#8ce2d4">Local sentence-transformers embeddings · no hosted inference required by these paths</text>
+
+    <rect x="1032" y="1036" width="880" height="292" rx="22" fill="url(#storage)" stroke="#51446f" stroke-width="1.7"/>
+    <text x="1062" y="1080" class="eyebrow" style="fill:#c7adff">LOCAL DATA STORE</text>
+    <text x="1062" y="1122" class="label">SQLite · configured local database</text>
+    <rect x="1062" y="1150" width="820" height="112" rx="15" fill="#201d35" stroke="#50446c"/>
+    <text x="1086" y="1184" class="micro" style="fill:#d2bdff">PERSISTED APPLICATION STATE</text>
+    <text x="1086" y="1220" class="body">chat_history  ·  Prompts  ·  documents  ·  document_chunks</text>
+    <text x="1086" y="1247" class="body">document_embeddings  ·  images  ·  imported tables</text>
+    <rect x="1062" y="1280" width="820" height="30" rx="15" fill="#2a203c"/>
+    <text x="1472" y="1301" class="small" text-anchor="middle" style="fill:#d1baf7">Vector search: sqlite-vec when available · guarded cosine-similarity fallback</text>
+  </g>
+
+  <g transform="translate(88 1360)">
+    <circle cx="6" cy="6" r="5" fill="#62e0ca"/>
+    <text x="22" y="12" class="small">Inference and persistence are local-first.</text>
+    <text x="1824" y="12" class="micro" text-anchor="end">BRO · ARCHITECTURE OVERVIEW</text>
+  </g>
+</svg>
