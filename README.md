@@ -95,7 +95,7 @@ The project model repository remains available here:
 
 ## 🏛 Architecture
 
-![](https://github.com/is-leeroy-jenkins/Bro/blob/main/docs/img/bro-architecture.png)
+![Bro application architecture infographic](resources/images/bro-architecture.svg)
 
 ```text
 Streamlit UI
